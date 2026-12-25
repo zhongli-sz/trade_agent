@@ -1,0 +1,268 @@
+"""LangGraph drives the decision loop. Only JSON data crosses checkpoint boundaries."""
+
+import asyncio
+import operator
+from dataclasses import dataclass
+from typing import Annotated, TypedDict
+
+from langgraph.errors import GraphInterrupt
+from langgraph.graph import END, START, StateGraph
+from langgraph.runtime import Runtime
+from langgraph.types import RetryPolicy, Send, interrupt
+from pydantic import ConfigDict, JsonValue, TypeAdapter
+
+from qtrade_agent.agents.factory import ModelAgent
+from qtrade_agent.artifacts.manager import ArtifactDraft
+from qtrade_agent.context.builder import active_skills, build_context
+from qtrade_agent.domain.models import (
+    Artifact,
+    Run,
+    Step,
+    StepType,
+    Task,
+)
+from qtrade_agent.domain.models import AttemptStatus as A
+from qtrade_agent.domain.models import StepStatus as S
+from qtrade_agent.engine.contracts import Agent, Decision, Settings
+from qtrade_agent.kernel.lifecycle.manager import Lifecycle
+from qtrade_agent.models.base import ModelResponse
+from qtrade_agent.tools.context import ToolContext, _current
+from qtrade_agent.tools.executor import execute
+
+
+class State(TypedDict, total=False):
+    round_no: int
+    observations: Annotated[list[dict], operator.add]
+    decision: dict
+    plan_id: str
+    approval_id: str | None
+    approved: bool
+    batch: list[str]
+    answer: str | None
+
+
+@dataclass(frozen=True)
+class Context:
+    task: Task
+    run: Run
+    agent: Agent | ModelAgent
+    lifecycle: Lifecycle
+    settings: Settings
+
+
+class UncertainWrite(RuntimeError):
+    """An external write may have completed. Never retry it automatically."""
+
+
+TRANSIENT = (ConnectionError, TimeoutError)
+JSON = TypeAdapter(JsonValue, config=ConfigDict(allow_inf_nan=False))
+
+
+async def tracked(runtime: Runtime[Context], step: Step, action):
+    ctx = runtime.context
+    lifecycle = ctx.lifecycle
+    if step.status == S.SUCCEEDED:
+        return step.output
+    if step.operation_id and step.status != S.PENDING:
+        raise UncertainWrite(step.id)
+    info = runtime.execution_info
+    attempt = lifecycle.begin(
+        ctx.run,
+        step,
+        lg_task_id=info.task_id,
+        lg_node_attempt=info.node_attempt,
+        lg_checkpoint_id=info.checkpoint_id,
+    )
+    try:
+        async with asyncio.timeout(ctx.settings.timeout_seconds):
+            result = await action(attempt)
+            if not (step.type == StepType.TOOL_CALL and isinstance(result, ArtifactDraft)):
+                result = JSON.validate_python(result)
+    except GraphInterrupt:
+        lifecycle.end(ctx.run, attempt, A.INTERRUPTED)
+        raise
+    except asyncio.CancelledError:
+        lifecycle.end(ctx.run, attempt, A.UNKNOWN if step.operation_id else A.CANCELLED)
+        raise
+    except Exception as exc:
+        error = f"{type(exc).__name__}: {exc}"
+        if step.operation_id:
+            lifecycle.end(ctx.run, attempt, A.UNKNOWN, error=error)
+            raise UncertainWrite(step.id) from exc
+        retry = isinstance(exc, TRANSIENT) and info.node_attempt < ctx.settings.max_attempts
+        status = A.TIMED_OUT if isinstance(exc, TimeoutError) else A.FAILED
+        lifecycle.end(ctx.run, attempt, status, error=error, retry=retry)
+        raise
+    return lifecycle.end(ctx.run, attempt, A.SUCCEEDED, output=result)
+
+
+async def decide(state: State, runtime: Runtime[Context]):
+    ctx = runtime.context
+    n = state["round_no"] + 1
+    if n > ctx.settings.max_rounds:
+        raise RuntimeError("Decision round limit exceeded")
+    step = ctx.lifecycle.plan(
+        ctx.run,
+        f"{n}:model",
+        StepType.MODEL_CALL,
+        ctx.task.agent,
+        {"round": n},
+        state.get("batch", []),
+    )
+
+    async def call(attempt):
+        agent = ctx.agent
+        if isinstance(agent, ModelAgent):
+            active = set(active_skills(state["observations"]))
+            prompt = build_context(
+                agent,
+                ctx.task.input,
+                ctx.lifecycle.repo.history(ctx.run),
+                state["observations"],
+                memories=ctx.run.memory_snapshot,
+                attachments=[
+                    ctx.lifecycle.repo.get(Artifact, key) for key in ctx.task.input_artifact_ids
+                ],
+            )
+            ctx.lifecycle.context_built(
+                ctx.run,
+                attempt,
+                model=agent.spec.model.name,
+                active_skills=sorted(active),
+                memory_items=prompt.memory_items,
+                dropped_memories=prompt.dropped_memories,
+                estimated_tokens=prompt.estimated_tokens,
+                history_turns=prompt.history_turns,
+                tool_rounds=prompt.tool_rounds,
+                dropped_turns=prompt.dropped_turns,
+                dropped_rounds=prompt.dropped_rounds,
+            )
+            response = ModelResponse.model_validate(await agent.provider.generate(prompt.request))
+            ctx.lifecycle.model_completed(ctx.run, attempt, response.usage)
+            decision = agent.validate(response.decision, round_no=n, active=active)
+        else:
+            decision = Decision.model_validate(
+                await agent.decide(ctx.task.input, state["observations"])
+            )
+            decision = Decision(
+                answer=decision.answer,
+                actions=[
+                    action.model_copy(
+                        update={
+                            "arguments": agent.tools[action.tool].validate(
+                                action.tool, action.arguments
+                            )
+                        }
+                    )
+                    for action in decision.actions
+                ],
+            )
+        return Decision.model_validate(decision).model_dump(mode="json")
+
+    result = await tracked(runtime, step, call)
+    return {"round_no": n, "decision": result, "answer": result["answer"], "plan_id": step.id}
+
+
+async def prepare(state: State, runtime: Runtime[Context]):
+    ctx = runtime.context
+    actions = state["decision"]["actions"]
+    tools = [ctx.agent.tools[action["tool"]] for action in actions]
+    if len(tools) > 1 and any(tool.write for tool in tools):
+        raise ValueError("Schedule each external write in its own decision round")
+    gate = None
+    prefix = state["round_no"]
+    parents = [state["plan_id"]]
+    if any(t.gated for t in tools):
+        gate = ctx.lifecycle.plan(
+            ctx.run, f"{prefix}:approval", StepType.APPROVAL, "approval", actions, parents
+        ).id
+        parents = [gate]
+    batch = [
+        ctx.lifecycle.plan(
+            ctx.run,
+            f"{prefix}:tool:{index}",
+            StepType.SKILL_LOAD
+            if tool.source == "skill" and action["tool"] == "load_skill"
+            else StepType.TOOL_CALL,
+            action["tool"],
+            action["arguments"],
+            parents,
+            write=tool.write,
+        ).id
+        for index, (action, tool) in enumerate(zip(actions, tools, strict=True))
+    ]
+    return {"batch": batch, "approval_id": gate, "approved": gate is None}
+
+
+async def approval(state: State, runtime: Runtime[Context]):
+    ctx = runtime.context
+    step = ctx.lifecycle.repo.get(Step, state["approval_id"])
+
+    async def ask(_attempt):
+        return interrupt({"step_id": step.id, "actions": step.input})
+
+    return {"approved": await tracked(runtime, step, ask)}
+
+
+def dispatch(state: State):
+    if not state["approved"]:
+        raise PermissionError("Approval denied")
+    return [
+        Send("tool", {"step_id": key, "round": state["round_no"], "call_id": action.get("call_id")})
+        for key, action in zip(state["batch"], state["decision"]["actions"], strict=True)
+    ]
+
+
+async def execute_tool(job: dict, runtime: Runtime[Context]):
+    ctx = runtime.context
+    step = ctx.lifecycle.repo.get(Step, job["step_id"])
+    tool = ctx.agent.tools[step.name]
+
+    async def call(_attempt):
+        gate = ctx.lifecycle.repo.get(Step, step.depends_on[0]) if tool.gated else None
+        repo = ctx.lifecycle.repo
+        context = ToolContext(
+            ctx.task.workspace_id,
+            ctx.task.session_id,
+            ctx.task.id,
+            ctx.run.id,
+            step.id,
+            tuple(repo.get(Artifact, key) for key in ctx.task.input_artifact_ids),
+            repo.read_artifact,
+        )
+        token = _current.set(context)
+        try:
+            return await execute(ctx.agent.tools, step, gate)
+        finally:
+            _current.reset(token)
+
+    output = await tracked(runtime, step, call)
+    observation = {"tool": step.name, "arguments": step.input, "result": output}
+    if step.type == StepType.SKILL_LOAD:
+        observation["skill_instructions"] = output["instructions"]
+        observation["result"] = {"name": output["name"], "resources": output["resources"]}
+    if isinstance(ctx.agent, ModelAgent):
+        observation.update(round=job["round"], call_id=job["call_id"])
+    return {"observations": [observation]}
+
+
+def build_graph(checkpointer, settings: Settings):
+    retry = RetryPolicy(
+        max_attempts=settings.max_attempts,
+        initial_interval=settings.retry_delay,
+        jitter=False,
+        retry_on=TRANSIENT,
+    )
+    graph = StateGraph(State, context_schema=Context)
+    graph.add_node("decide", decide, retry_policy=retry)
+    graph.add_node("prepare", prepare)
+    graph.add_node("approval", approval)
+    graph.add_node("tool", execute_tool, retry_policy=retry)
+    graph.add_edge(START, "decide")
+    graph.add_conditional_edges("decide", lambda s: END if s["answer"] else "prepare")
+    graph.add_conditional_edges(
+        "prepare", lambda s: "approval" if s["approval_id"] else dispatch(s)
+    )
+    graph.add_conditional_edges("approval", dispatch)
+    graph.add_edge("tool", "decide")
+    return graph.compile(checkpointer=checkpointer)

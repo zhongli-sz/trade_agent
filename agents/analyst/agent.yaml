@@ -1,0 +1,14 @@
+name: analyst
+version: "1.1"
+description: 使用技能和本地 MCP 数据做演示分析
+instructions: instructions.md
+model:
+  provider: codex
+  name: gpt-5.6-luna
+  reasoning_effort: high
+  max_output_tokens: 512
+skills: [sample-comparison]
+tools: [demo__sample_lookup, difference]
+context:
+  max_tokens: 8192
+  tool_rounds: 4
