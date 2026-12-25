@@ -4,7 +4,7 @@ QTrade Agent 是一个基于 Python、Pydantic 和 LangGraph 的本地 Agent 运
 
 以样本研究为例，主管可以同时安排分析和质检，再把生成的报告交给复核员。每次调用、重试和审批都有记录，方便定位哪一步出了问题。仓库示例使用模拟数据，项目不包含实盘交易网关。
 
-**阅读路线**　[跟着一次运行读源码](docs/architecture.md) · [开发、测试与排障](docs/development.md) · [Web Console](docs/console.md) · [HTTP API](docs/service.md) · [评测与回归测试](docs/evaluations.md)
+**阅读路线**　[版本更新说明](CHANGELOG.md) · [跟着一次运行读源码](docs/architecture.md) · [开发、测试与排障](docs/development.md) · [Web Console](docs/console.md) · [HTTP API](docs/service.md) · [评测与回归测试](docs/evaluations.md)
 
 ## 快速开始
 
