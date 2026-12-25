@@ -13,3 +13,7 @@ dist/
 *.db
 *.db-*
 .qtrade/
+
+node_modules/
+playwright-report/
+test-results/

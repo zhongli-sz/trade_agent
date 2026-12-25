@@ -1,0 +1,9 @@
+{
+  "name": "样本分析基础能力",
+  "description": "离线控制台示例，检查计算结果、回答标识和 Token 用量。",
+  "cases": [
+    {"id":"mean","input":"计算模拟样本的均值","tags":["数值计算"],"expect":{"contains":["均值为 13"],"max_tokens":800}},
+    {"id":"range","input":"计算模拟样本的首尾差值","tags":["数值计算"],"expect":{"contains":["首尾差值为 6"],"excludes":["无法计算"]}},
+    {"id":"signature","input":"以 Researcher 身份确认收到任务","tags":["输出格式"],"expect":{"contains":["Researcher 已收到任务"]}}
+  ]
+}

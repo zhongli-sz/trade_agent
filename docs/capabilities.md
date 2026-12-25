@@ -1,6 +1,6 @@
 # 工具、技能与 MCP
 
-在项目根目录执行 `uv run --frozen python examples/capabilities.py`。示例默认使用分析员角色中指定的 Codex CLI 模型，需要本机已登录并联网。加上 `--offline` 可使用离线决策函数，保留本机 MCP 子进程和 Python 工具调用。
+在项目根目录执行 `uv run --frozen python examples/capabilities.py --offline`。离线决策函数会调用本机 MCP 子进程和 Python 工具，最后输出 `A=12，B=18，B−A=6`。去掉 `--offline` 后使用分析员角色中指定的 Codex CLI 模型，需要本机已登录并联网。
 
 [示例程序](../examples/capabilities.py) 从 [角色配置](../agents/analyst/agent.yaml) 选择 [sample-comparison](../skills/sample-comparison/SKILL.md)，加载计算口径，并行查询 A、B，最后计算 B−A。模拟数据来自 [本地服务](../examples/sample_mcp.py)。
 

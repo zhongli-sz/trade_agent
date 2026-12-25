@@ -24,6 +24,15 @@ from qtrade_agent.domain.models import (
     Workspace,
 )
 from qtrade_agent.engine.contracts import Action, Agent, Decision, Settings, Tool
+from qtrade_agent.evaluation.models import (
+    Dataset,
+    DatasetSpec,
+    EvalCase,
+    Evaluation,
+    Expectations,
+    Report,
+)
+from qtrade_agent.governance.policy import Governance, Permissions, PolicyViolation
 from qtrade_agent.kernel.lifecycle.transitions import LifecycleError
 from qtrade_agent.kernel.runtime import AgentRuntime
 from qtrade_agent.mcp.manager import MCPClientManager, MCPToolError
@@ -36,6 +45,9 @@ from qtrade_agent.models.base import (
 )
 from qtrade_agent.models.codex_cli import CodexCLIProvider
 from qtrade_agent.models.openai_compatible import OpenAICompatibleProvider
+from qtrade_agent.observability.models import Metrics, ModelPrice, Trace, UsageReport
+from qtrade_agent.orchestration.contracts import AgentMessage, Delegation
+from qtrade_agent.orchestration.supervisor import Supervisor
 from qtrade_agent.skills.registry import Skill, SkillMetadata, SkillRegistry
 from qtrade_agent.tools.context import ToolContext, current_tool_context
 from qtrade_agent.tools.registry import ToolRegistry
@@ -45,6 +57,7 @@ __all__ = [
     "Action",
     "Agent",
     "AgentEvent",
+    "AgentMessage",
     "AgentRuntime",
     "AgentSpec",
     "Artifact",
@@ -55,19 +68,31 @@ __all__ = [
     "CodexCLIProvider",
     "ContextOverflow",
     "ContextSpec",
+    "Dataset",
+    "DatasetSpec",
     "Decision",
+    "Delegation",
+    "EvalCase",
+    "Evaluation",
+    "Expectations",
+    "Governance",
     "LifecycleError",
     "MCPClientManager",
     "MCPToolError",
     "MemoryItem",
     "Message",
+    "Metrics",
     "ModelAgent",
     "ModelError",
+    "ModelPrice",
     "ModelProvider",
     "ModelRequest",
     "ModelResponse",
     "ModelSpec",
     "OpenAICompatibleProvider",
+    "Permissions",
+    "PolicyViolation",
+    "Report",
     "Run",
     "RunStatus",
     "Session",
@@ -78,12 +103,15 @@ __all__ = [
     "Step",
     "StepStatus",
     "StepType",
+    "Supervisor",
     "Task",
     "TaskStatus",
     "TokenUsage",
     "Tool",
     "ToolContext",
     "ToolRegistry",
+    "Trace",
+    "UsageReport",
     "WaitingReason",
     "Workspace",
     "build_agent",

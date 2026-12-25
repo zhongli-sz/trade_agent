@@ -67,11 +67,13 @@ class StepType(StrEnum):
     APPROVAL = "approval"
     TOOL_CALL = "tool_call"
     SKILL_LOAD = "skill_load"
+    SUBAGENT = "subagent"
 
 
 class WaitingReason(StrEnum):
     APPROVAL = "approval"
     RECONCILIATION = "reconciliation"
+    SUBAGENT = "subagent"
 
 
 class Record(BaseModel):
@@ -150,6 +152,10 @@ class Artifact(Record):
 
 
 class Task(Record):
+    evaluation_id: str | None = None
+    case_id: str | None = None
+    parent_run_id: str | None = None
+    parent_step_id: str | None = None
     workspace_id: str = DEFAULT_WORKSPACE
     input_artifact_ids: tuple[str, ...] = ()
     agent: str = Field(min_length=1)
@@ -160,6 +166,9 @@ class Task(Record):
 
 
 class Run(Record):
+    parent_run_id: str | None = None
+    parent_step_id: str | None = None
+    root_run_id: str | None = None
     workspace_id: str = DEFAULT_WORKSPACE
     memory_snapshot: tuple[MemoryItem, ...] = ()
     artifact_ids: tuple[str, ...] = ()

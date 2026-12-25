@@ -17,6 +17,7 @@ from qtrade_agent.context.builder import active_skills, build_context
 from qtrade_agent.domain.models import (
     Artifact,
     Run,
+    RunStatus,
     Step,
     StepType,
     Task,
@@ -26,8 +27,9 @@ from qtrade_agent.domain.models import StepStatus as S
 from qtrade_agent.engine.contracts import Agent, Decision, Settings
 from qtrade_agent.kernel.lifecycle.manager import Lifecycle
 from qtrade_agent.models.base import ModelResponse
+from qtrade_agent.orchestration.supervisor import Supervisor
 from qtrade_agent.tools.context import ToolContext, _current
-from qtrade_agent.tools.executor import execute
+from qtrade_agent.tools.executor import check_approval, execute
 
 
 class State(TypedDict, total=False):
@@ -48,6 +50,7 @@ class Context:
     agent: Agent | ModelAgent
     lifecycle: Lifecycle
     settings: Settings
+    supervisor: Supervisor
 
 
 class UncertainWrite(RuntimeError):
@@ -74,7 +77,9 @@ async def tracked(runtime: Runtime[Context], step: Step, action):
         lg_checkpoint_id=info.checkpoint_id,
     )
     try:
-        async with asyncio.timeout(ctx.settings.timeout_seconds):
+        async with asyncio.timeout(
+            None if step.type == StepType.SUBAGENT else ctx.settings.timeout_seconds
+        ):
             result = await action(attempt)
             if not (step.type == StepType.TOOL_CALL and isinstance(result, ArtifactDraft)):
                 result = JSON.validate_python(result)
@@ -172,7 +177,7 @@ async def prepare(state: State, runtime: Runtime[Context]):
     gate = None
     prefix = state["round_no"]
     parents = [state["plan_id"]]
-    if any(t.gated for t in tools):
+    if ctx.supervisor.authorize(ctx.run, ctx.task, prefix, actions):
         gate = ctx.lifecycle.plan(
             ctx.run, f"{prefix}:approval", StepType.APPROVAL, "approval", actions, parents
         ).id
@@ -181,7 +186,9 @@ async def prepare(state: State, runtime: Runtime[Context]):
         ctx.lifecycle.plan(
             ctx.run,
             f"{prefix}:tool:{index}",
-            StepType.SKILL_LOAD
+            StepType.SUBAGENT
+            if tool.source == "orchestration"
+            else StepType.SKILL_LOAD
             if tool.source == "skill" and action["tool"] == "load_skill"
             else StepType.TOOL_CALL,
             action["tool"],
@@ -216,10 +223,19 @@ def dispatch(state: State):
 async def execute_tool(job: dict, runtime: Runtime[Context]):
     ctx = runtime.context
     step = ctx.lifecycle.repo.get(Step, job["step_id"])
-    tool = ctx.agent.tools[step.name]
 
     async def call(_attempt):
-        gate = ctx.lifecycle.repo.get(Step, step.depends_on[0]) if tool.gated else None
+        gated = ctx.supervisor.requires_approval(ctx.run, step.name)
+        gate = ctx.lifecycle.repo.get(Step, step.depends_on[0]) if gated else None
+        if step.type == StepType.SUBAGENT:
+            if gated:
+                check_approval(step, gate)
+            child = await ctx.supervisor.delegate(step)
+            if child.status == RunStatus.WAITING:
+                interrupt({"kind": "subagent", "step_id": step.id, "child_run_id": child.id})
+            if not child.finished_at:
+                raise RuntimeError("Child run has not finished")
+            return ctx.supervisor.result(child)
         repo = ctx.lifecycle.repo
         context = ToolContext(
             ctx.task.workspace_id,
@@ -232,7 +248,7 @@ async def execute_tool(job: dict, runtime: Runtime[Context]):
         )
         token = _current.set(context)
         try:
-            return await execute(ctx.agent.tools, step, gate)
+            return await execute(ctx.agent.tools, step, gate, require_approval=gated)
         finally:
             _current.reset(token)
 

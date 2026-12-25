@@ -1,9 +1,11 @@
 from collections.abc import Awaitable, Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from types import MappingProxyType
 
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, model_validator
 
+from qtrade_agent.governance.policy import Permissions
+from qtrade_agent.orchestration.contracts import delegation_tool
 from qtrade_agent.tools.registry import Tool
 
 
@@ -12,6 +14,13 @@ class Action(BaseModel):
     tool: str = Field(min_length=1)
     call_id: str | None = Field(default=None, min_length=1)
     arguments: dict[str, JsonValue] = Field(default_factory=dict)
+
+    @classmethod
+    def delegate(cls, agent: str, task: str, *, artifact_ids: tuple[str, ...] = ()) -> "Action":
+        return cls(
+            tool="delegate",
+            arguments={"agent": agent, "task": task, "artifact_ids": list(artifact_ids)},
+        )
 
 
 class Decision(BaseModel):
@@ -33,13 +42,27 @@ class Agent:
     decide: Callable[[str, list[dict]], Awaitable[Decision]]
     tools: Mapping[str, Tool]
     version: str = "1"
+    subagents: tuple[str, ...] = ()
+    permissions: Permissions = field(default_factory=Permissions)
 
     def __post_init__(self):
-        object.__setattr__(self, "tools", MappingProxyType(dict(self.tools)))
+        tools = dict(self.tools)
+        if self.subagents:
+            if "delegate" in tools:
+                raise ValueError("delegate is reserved for supervisor agents")
+            object.__setattr__(self, "subagents", tuple(self.subagents))
+            tools["delegate"] = delegation_tool(self.subagents)
+        object.__setattr__(self, "tools", MappingProxyType(tools))
 
     def snapshot(self) -> dict:
         return {
             "version": self.version,
+            **({"subagents": list(self.subagents)} if self.subagents else {}),
+            **(
+                {"permissions": self.permissions.model_dump(mode="json")}
+                if self.permissions != Permissions()
+                else {}
+            ),
             "tools": {
                 name: {
                     "write": t.write,

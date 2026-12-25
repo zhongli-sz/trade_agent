@@ -65,10 +65,20 @@ class Lifecycle:
         *,
         workspace_id: str | None = None,
         input_artifact_ids: tuple[str, ...] = (),
+        parent_step: Step | None = None,
+        evaluation_id: str | None = None,
+        case_id: str | None = None,
     ) -> Task:
         with self.atomic():
             workspace_id = ensure_session(self.repo, workspace_id, session_id)
+            if parent_step:
+                parent = self.repo.get(Task, self.repo.get(Run, parent_step.run_id).task_id)
+                evaluation_id, case_id = parent.evaluation_id, parent.case_id
             task = Task(
+                evaluation_id=evaluation_id,
+                case_id=case_id,
+                parent_run_id=parent_step.run_id if parent_step else None,
+                parent_step_id=parent_step.id if parent_step else None,
                 agent=agent,
                 input=input,
                 session_id=session_id,
@@ -96,8 +106,12 @@ class Lifecycle:
             scope(self.repo, task.workspace_id, task.session_id, writable=True)
             if rerun != bool(task.latest_run_id):
                 raise LifecycleError("Use start for the first run and rerun for subsequent runs")
+            parent = self.repo.get(Run, task.parent_run_id) if task.parent_run_id else None
             run = Run(
                 task_id=task.id,
+                parent_run_id=task.parent_run_id,
+                parent_step_id=task.parent_step_id,
+                root_run_id=(parent.root_run_id or parent.id) if parent else None,
                 workspace_id=task.workspace_id,
                 memory_snapshot=tuple(
                     recall(
@@ -106,7 +120,7 @@ class Lifecycle:
                         task.agent,
                         task.session_id,
                         task.input,
-                        memory_items,
+                        0 if task.evaluation_id else memory_items,
                     )
                 ),
                 run_no=self.repo.next_ordinal(Run, task_id),
@@ -119,6 +133,16 @@ class Lifecycle:
             self.repo.save(run)
             self.emit("task.started", task, run)
             self.emit("run.queued", task, run, run_no=run.run_no)
+            if parent:
+                self.emit(
+                    "delegation.started",
+                    self.repo.get(Task, parent.task_id),
+                    parent,
+                    self.repo.get(Step, task.parent_step_id),
+                    agent=task.agent,
+                    child_run_id=run.id,
+                    child_task_id=task.id,
+                )
             if run.memory_snapshot:
                 self.emit(
                     "memory.recalled", task, run, memory_ids=[m.id for m in run.memory_snapshot]
@@ -142,7 +166,12 @@ class Lifecycle:
                 run = transition(run, R.RUNNING, **fields)
             self.repo.save(run)
             self.emit(
-                {"start": "run.started", "resume": "run.resumed", "recover": "run.recovered"}[mode],
+                {
+                    "start": "run.started",
+                    "join": "run.resumed",
+                    "resume": "run.resumed",
+                    "recover": "run.recovered",
+                }[mode],
                 task,
                 run,
             )
@@ -200,6 +229,17 @@ class Lifecycle:
             self.repo.save(task)
             if run.invocation_id and status != R.CANCELLED:
                 self.emit("invocation.finished", task, run)
+            if run.parent_run_id:
+                parent = self.repo.get(Run, run.parent_run_id)
+                self.emit(
+                    "delegation.completed",
+                    self.repo.get(Task, parent.task_id),
+                    parent,
+                    self.repo.get(Step, run.parent_step_id),
+                    child_run_id=run.id,
+                    status=status,
+                    agent=task.agent,
+                )
             self.emit(f"run.{status}", task, run, error=error)
             self.emit(f"task.{task.status}", task, run)
         return run

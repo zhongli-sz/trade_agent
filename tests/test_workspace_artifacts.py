@@ -1,15 +1,20 @@
 import asyncio
 
 import pytest
+from pydantic import BaseModel
 
 from qtrade_agent import (
     Action,
     Agent,
     AgentRuntime,
+    AgentSpec,
     ArtifactDraft,
     Decision,
+    ModelResponse,
     RunStatus,
+    TokenUsage,
     Tool,
+    build_agent,
     current_tool_context,
 )
 
@@ -147,3 +152,52 @@ async def test_artifact_event_rolls_back_metadata_and_bytes(tmp_path, monkeypatc
         assert not await rt.artifacts.list(run.id)
         assert not (await rt.runs.get(run.id)).artifact_ids
         assert rt.repo.db.execute("SELECT count(*) FROM artifact_contents").fetchone()[0] == 0
+
+
+async def test_model_receives_references_and_retains_usage(tmp_path):
+    requests = []
+
+    class NoArgs(BaseModel):
+        pass
+
+    class Provider:
+        async def generate(self, request):
+            requests.append(request)
+            decision = (
+                Decision(actions=[Action(tool="make")])
+                if len(requests) == 1
+                else Decision(answer="finished")
+            )
+            return ModelResponse(
+                decision=decision, usage=TokenUsage(input_tokens=10, output_tokens=5)
+            )
+
+    async def generate(args, key):
+        return ArtifactDraft("private.txt", "DATA_MUST_STAY_LOCAL")
+
+    spec = AgentSpec(
+        name="test",
+        version="1",
+        instructions="review",
+        model={"provider": "offline", "name": "stub"},
+        tools=("make",),
+    )
+    agent = build_agent(
+        spec,
+        providers={"offline": Provider()},
+        tools={"make": Tool(generate, description="make a file", args_schema=NoArgs)},
+    )
+    async with AgentRuntime.open(tmp_path, {"test": agent}) as rt:
+        task = await rt.tasks.create("test", "first")
+        run = await rt.runs.start(task.id)
+        done = await rt.runs.wait(run.id)
+        assert done.usage == TokenUsage(input_tokens=20, output_tokens=10)
+        (artifact_id,) = done.artifact_ids
+        assert artifact_id in str(requests[1])
+        saved = await rt.graph.aget_state({"configurable": {"thread_id": run.id}})
+        assert "DATA_MUST_STAY_LOCAL" not in str(saved.values)
+        other = await rt.tasks.create("test", "second", input_artifact_ids=(artifact_id,))
+        followup = await rt.runs.start(other.id)
+        assert (await rt.runs.wait(followup.id)).output == "finished"
+        assert artifact_id in str(requests[2])
+        assert "DATA_MUST_STAY_LOCAL" not in str(requests)

@@ -4,6 +4,7 @@ from typing import Annotated, Self
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from qtrade_agent.governance.policy import Permissions
 from qtrade_agent.models.base import ModelSpec
 
 
@@ -32,6 +33,8 @@ class AgentSpec(BaseModel):
     model: ModelSpec = Field(default_factory=ModelSpec)
     tools: tuple[Annotated[str, Field(pattern=r"^[a-zA-Z0-9_-]{1,64}$")], ...] = ()
     skills: tuple[Annotated[str, Field(pattern=r"^[a-zA-Z0-9_-]{1,64}$")], ...] = ()
+    subagents: tuple[Annotated[str, Field(min_length=1)], ...] = ()
+    permissions: Permissions = Field(default_factory=Permissions)
     context: ContextSpec = Field(default_factory=ContextSpec)
 
     @model_validator(mode="after")
@@ -42,6 +45,10 @@ class AgentSpec(BaseModel):
             raise ValueError("Duplicate tool name")
         if len(set(self.skills)) != len(self.skills):
             raise ValueError("Duplicate skill name")
+        if len(set(self.subagents)) != len(self.subagents):
+            raise ValueError("Duplicate subagent name")
+        if self.subagents and "delegate" in self.tools:
+            raise ValueError("delegate is reserved for supervisor agents")
         return self
 
     @classmethod

@@ -3,8 +3,10 @@ from dataclasses import dataclass, field
 
 from qtrade_agent.agents.spec import AgentSpec
 from qtrade_agent.engine.contracts import Decision, Tool
+from qtrade_agent.governance.policy import Permissions
 from qtrade_agent.models.base import ModelProvider
 from qtrade_agent.models.codex_cli import CodexCLIProvider
+from qtrade_agent.orchestration.contracts import delegation_tool
 from qtrade_agent.skills.registry import Skill, SkillRegistry, skill_tools
 from qtrade_agent.tools.registry import ToolRegistry, definitions
 
@@ -21,12 +23,23 @@ class ModelAgent:
         skills = self.skill_registry.bind(self.spec.skills, self.spec.tools)
         registry = ToolRegistry(self.tools)
         names = self.spec.tools
+        if self.spec.subagents:
+            registry.register("delegate", delegation_tool(self.spec.subagents))
+            names += ("delegate",)
         if skills:
             builtins = skill_tools(skills)
             registry.register_many(builtins)
             names += tuple(builtins)
         object.__setattr__(self, "skills", skills)
         object.__setattr__(self, "tools", registry.bind(names))
+
+    @property
+    def subagents(self) -> tuple[str, ...]:
+        return self.spec.subagents
+
+    @property
+    def permissions(self) -> Permissions:
+        return self.spec.permissions
 
     def definitions(self) -> list[dict]:
         return definitions(self.tools)
@@ -36,6 +49,10 @@ class ModelAgent:
         spec = self.spec.model_dump(mode="json")
         if not self.skills:
             spec.pop("skills")
+        if not self.subagents:
+            spec.pop("subagents")
+        if self.permissions == Permissions():
+            spec.pop("permissions")
         if not self.spec.context.memory_items:
             spec["context"].pop("memory_items")
         result = {
