@@ -13,7 +13,7 @@ export default defineConfig(async ({ command }) => {
   if (demo && !target) {
     const proc = spawn(
       "uv",
-      ["run", "--frozen", "python", "examples/console_demo.py"],
+      ["run", "--frozen", "--extra", "ocr", "python", "examples/console_demo.py"],
       {
         cwd: "..",
         env: { ...process.env, DEMO_KEY: key },
