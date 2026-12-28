@@ -4,10 +4,14 @@ import os
 from pathlib import Path
 
 import uvicorn
-from console_demo import roles
 
 from qtrade_agent import ModelPrice
 from qtrade_agent.service import create_app
+
+if __package__:
+    from .console_demo import roles
+else:
+    from console_demo import roles
 
 if __name__ == "__main__":
     if not (key := os.environ.get("QTRADE_API_KEY")):

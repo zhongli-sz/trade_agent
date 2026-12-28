@@ -1,0 +1,21 @@
+name: qtrade-jev
+services:
+  tiny-jev:
+    image: qtrade-tiny-jev:local
+    build:
+      context: .
+      additional_contexts:
+        packages: ../../.qtrade/tiny-jev-packages
+    ports:
+      - "127.0.0.1:18661:8000"
+    volumes:
+      - ../../.qtrade/tiny-jev:/model:ro
+    read_only: true
+    tmpfs:
+      - /tmp
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')"]
+      interval: 15s
+      start_period: 45s
+      timeout: 5s
+      retries: 3

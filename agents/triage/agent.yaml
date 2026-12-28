@@ -1,0 +1,12 @@
+name: triage
+version: "1"
+description: 本地工单分流
+instructions: instructions.md
+model:
+  provider: jev
+  name: lostargon/Tiny-Jev
+  choices: [账单与退款, 技术支持, 销售咨询]
+  min_confidence: 0.8
+  max_output_tokens: 1
+context:
+  max_tokens: 4096

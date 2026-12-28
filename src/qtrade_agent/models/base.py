@@ -1,7 +1,7 @@
 """Provider-neutral decision boundary for text and function calls."""
 
 from dataclasses import dataclass
-from typing import Literal, Protocol
+from typing import Literal, Protocol, runtime_checkable
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
@@ -28,6 +28,15 @@ class ModelSpec(BaseModel):
     temperature: float | None = Field(default=None, ge=0, le=2)
     max_output_tokens: int = Field(default=1024, gt=0)
 
+    choices: tuple[str, ...] = Field(default=(), max_length=32, exclude_if=lambda v: not v)
+    min_confidence: float = Field(default=0.0, ge=0, le=1, exclude_if=lambda v: v == 0)
+
+    @model_validator(mode="after")
+    def check_decision_options(self):
+        if self.provider != "jev" and (self.choices or self.min_confidence):
+            raise ValueError("choices and min_confidence require the jev provider")
+        return self
+
     @model_validator(mode="before")
     @classmethod
     def default_codex_model(cls, data):
@@ -43,6 +52,7 @@ class ModelRequest:
     model: ModelSpec
     messages: list[dict]
     tools: list[dict]
+    response_schema: dict | None = None
 
 
 class ModelResponse(BaseModel):
@@ -53,3 +63,10 @@ class ModelResponse(BaseModel):
 
 class ModelProvider(Protocol):
     async def generate(self, request: ModelRequest) -> ModelResponse: ...
+
+
+@runtime_checkable
+class LocalDecisions(Protocol):
+    """Providers can distinguish deterministic planning from billable model calls."""
+
+    def is_local_decision(self, round_no: int) -> bool: ...

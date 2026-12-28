@@ -14,6 +14,7 @@ from qtrade_agent import (
     ModelRequest,
     ModelSpec,
     RunStatus,
+    Settings,
     TokenUsage,
     Tool,
     build_agent,
@@ -31,7 +32,7 @@ def cli(monkeypatch):
     spawn = asyncio.create_subprocess_exec
     calls = []
 
-    def install(script):
+    def install(script, *, expected_schema=None):
         async def start(executable, *args, **kwargs):
             assert executable == "codex" and args[0] == "exec" and args[-1] == "-"
             assert "--json" in args and "--ignore-user-config" in args
@@ -39,7 +40,12 @@ def cli(monkeypatch):
             assert "private question" not in str(args)
             assert {"QTRADE_API_KEY", "OPENAI_API_KEY", "CODEX_API_KEY"}.isdisjoint(kwargs["env"])
             schema = Path(args[args.index("--output-schema") + 1])
-            assert set(json.loads(schema.read_text())["required"]) == {"answer", "actions"}
+            spec = json.loads(schema.read_text())
+            if expected_schema is None:
+                assert set(spec["required"]) == {"answer", "actions"}
+            else:
+                assert spec == expected_schema
+            assert "plugins" in args and "remote_plugin" in args
             proc = await spawn(sys.executable, "-c", script, *args, **kwargs)
             calls.append((args, schema, proc))
             return proc
@@ -208,3 +214,84 @@ async def test_timeout_reaps_cli_and_removes_schema(cli):
             await CodexCLIProvider().generate(request())
     [(_, schema, process)] = calls
     assert process.returncode is not None and not schema.exists()
+
+
+async def test_structured_cli_result_does_not_wait_for_stuck_shutdown(cli):
+    schema = {
+        "type": "object",
+        "properties": {"score": {"type": "integer"}},
+        "required": ["score"],
+        "additionalProperties": False,
+    }
+    calls = cli(
+        output({"score": 82}) + "\nimport sys, time; sys.stdout.flush(); time.sleep(30)",
+        expected_schema=schema,
+    )
+    prompt = request()
+    async with asyncio.timeout(4):
+        result = await CodexCLIProvider().generate(
+            ModelRequest(prompt.model, prompt.messages, [], response_schema=schema)
+        )
+    assert json.loads(result.decision.answer) == {"score": 82}
+    assert calls[0][2].returncode is not None and not calls[0][1].exists()
+
+
+@pytest.mark.parametrize("stalls", [False, True])
+async def test_codex_employee_uses_one_total_budget(tmp_path, cli, stalls):
+    from qtrade_agent.employees.models import Profile
+
+    calls = cli(
+        f"import time; time.sleep({30 if stalls else 0.33})\n" + output({"结论": "完成"}),
+        expected_schema={
+            "type": "object",
+            "properties": {"结论": {"type": "string", "description": "判断"}},
+            "required": ["结论"],
+            "additionalProperties": False,
+        },
+    )
+    provider = CodexCLIProvider(single_attempt=True)
+    async with AgentRuntime.open(
+        tmp_path,
+        {},
+        settings=Settings(timeout_seconds=0.25, max_attempts=3),
+        employee_models={"codex": (ModelSpec(), provider)},
+    ) as rt:
+        spec = Profile(
+            name="示例",
+            department="测试",
+            portrait=1,
+            model="codex",
+            skills=[],
+            duties="核实",
+            boundaries="只读",
+            inputs=[{"name": "内容", "value": "样例"}],
+            outputs=[{"name": "结论", "value": "判断"}],
+        )
+        employee = rt.employees.create(spec)
+        result = await rt.employees.execute(employee.id, {"内容": "样例"}, revision=1)
+        assert len(calls) == 1 and calls[0][2].returncode is not None
+        assert result.model == "codex"
+        if stalls:
+            assert result.status == "failed" and "0.75" in result.error
+            step = (await rt.steps.list(result.run_id))[0]
+            attempts = await rt.attempts.list(step.id)
+            assert len(attempts) == 1 and attempts[0].status == "timed_out"
+        else:
+            assert result.result == {"结论": "完成"}
+
+
+def test_employee_model_discovery_prefers_codex_and_honors_opt_out(monkeypatch):
+    monkeypatch.syspath_prepend(str(Path(__file__).parents[1]))
+    from examples import employee_models as demo
+
+    for name in ("CODEX", "OLLAMA", "CHAT"):
+        monkeypatch.delenv(f"QTRADE_EMPLOYEE_{name}_MODEL", raising=False)
+    monkeypatch.setenv("QTRADE_EMPLOYEE_JEV_MODEL", "")
+    monkeypatch.setattr(demo.shutil, "which", lambda name: "/local/" + name)
+    models = demo.employee_models()
+    assert list(models) == ["codex", "ollama"]
+    assert models["codex"][1].single_attempt
+    monkeypatch.setenv("QTRADE_EMPLOYEE_CODEX_MODEL", "")
+    assert list(demo.employee_models()) == ["ollama"]
+    monkeypatch.setenv("QTRADE_EMPLOYEE_OLLAMA_MODEL", "")
+    assert not demo.employee_models()

@@ -705,6 +705,7 @@ export function Detail({ id }: { id: string }) {
   const history = useData<Run[]>("runs?task_id=" + r?.task_id, 0, !!r);
   if (!r) return <Empty loading={q.isLoading} error={q.error} />;
   const ended = r.duration_ms != null;
+  const employee = task?.agent.match(/^employee\.([a-zA-Z0-9_-]+)\./)?.[1];
   return (
     <>
       <Heading title="运行详情">
@@ -712,6 +713,9 @@ export function Detail({ id }: { id: string }) {
           <ArrowLeft />
           任务中心
         </Button>
+        {employee && (
+          <Button onClick={() => go("people/" + employee)}>返回岗位</Button>
+        )}
         {task?.evaluation_id && (
           <Button onClick={() => go("evaluations/" + task.evaluation_id)}>
             返回评测
@@ -723,7 +727,8 @@ export function Detail({ id }: { id: string }) {
         {ended ? (
           !r.parent_run_id &&
           task &&
-          !task.evaluation_id && (
+          !task.evaluation_id &&
+          !employee && (
             <Button
               disabled={
                 busy || !agents.find((a) => a.name === task?.agent)?.can_start

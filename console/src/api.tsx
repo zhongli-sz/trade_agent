@@ -135,9 +135,11 @@ export async function response(
           : r.status === 404
             ? "未找到对应资源"
             : r.status === 422
-              ? Array.isArray(msg) && msg[0]?.msg
-                ? msg[0].loc.slice(1).join(".") + " " + msg[0].msg
-                : "请检查输入内容和路径"
+              ? typeof msg === "string"
+                ? msg
+                : Array.isArray(msg) && msg[0]?.msg
+                  ? msg[0].loc.slice(1).join(".") + " " + msg[0].msg
+                  : "请检查输入内容和路径"
               : msg === "File already exists"
                 ? "文件已存在，请更换路径"
                 : typeof msg === "string"

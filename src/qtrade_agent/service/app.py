@@ -2,7 +2,8 @@
 
 import asyncio
 import logging
-from contextlib import asynccontextmanager
+from collections.abc import Callable
+from contextlib import AbstractAsyncContextManager, asynccontextmanager, nullcontext
 from importlib.metadata import version
 from pathlib import Path
 from secrets import compare_digest
@@ -17,6 +18,8 @@ from sse_starlette import EventSourceResponse
 
 from qtrade_agent.agents.factory import ModelAgent
 from qtrade_agent.domain.models import AgentEvent, Run, RunStatus, Task
+from qtrade_agent.employees.agent import Models
+from qtrade_agent.employees.models import InvalidEmployee
 from qtrade_agent.engine.contracts import Agent, Settings
 from qtrade_agent.governance.policy import Governance
 from qtrade_agent.kernel.lifecycle.transitions import LifecycleError
@@ -34,8 +37,11 @@ from qtrade_agent.service.contracts import (
     Receipt,
     RunView,
 )
+from qtrade_agent.service.employees import external, studio
 from qtrade_agent.service.evaluations import evaluation_router
 from qtrade_agent.service.resources import Runtime, router
+from qtrade_agent.skills.registry import SkillRegistry
+from qtrade_agent.tools.registry import ToolRegistry
 
 logger = logging.getLogger(__name__)
 
@@ -50,6 +56,11 @@ def create_app(
     settings: Settings | None = None,
     governance: Governance | None = None,
     prices: dict[tuple[str, str], ModelPrice] | None = None,
+    employee_models: Models | None = None,
+    employee_capabilities: Callable[
+        [], AbstractAsyncContextManager[tuple[ToolRegistry, SkillRegistry]]
+    ]
+    | None = None,
 ) -> FastAPI:
     """Mount pre-bound roles. By default only roles without parents are public entry points."""
     if not api_key or not api_key.isascii() or not api_key.isprintable() or " " in api_key:
@@ -64,9 +75,22 @@ def create_app(
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
-        async with AgentRuntime.open(
-            directory, agents, settings=settings, governance=policy, prices=prices
-        ) as rt:
+        capabilities = (
+            employee_capabilities() if employee_capabilities else nullcontext((None, None))
+        )
+        async with (
+            capabilities as (tools, skills),
+            AgentRuntime.open(
+                directory,
+                agents,
+                settings=settings,
+                governance=policy,
+                prices=prices,
+                employee_models=employee_models,
+                employee_tools=tools,
+                employee_skills=skills,
+            ) as rt,
+        ):
             app.state.runtime = rt
             async with asyncio.TaskGroup() as watchers:
                 app.state.watchers = watchers
@@ -337,6 +361,12 @@ def create_app(
     async def invalid_value(request, exc):
         return JSONResponse({"detail": "Invalid value or file path"}, 422)
 
+    @app.exception_handler(InvalidEmployee)
+    async def invalid_employee(request, exc):
+        return JSONResponse({"detail": str(exc)}, 422)
+
+    api.include_router(studio)
+    app.include_router(external)
     api.include_router(evaluation_router(check_entry))
     api.include_router(router)
     app.include_router(api)

@@ -1,0 +1,23 @@
+{
+  "name": "招聘专员",
+  "department": "人力资源部",
+  "portrait": 1,
+  "duties": "协助用人部门筛选简历和准备面试。对照岗位要求核对技能和相关经验，列明筛选依据、待核实项和建议追问。",
+  "boundaries": "仅提供推荐或人工复核建议，不淘汰、不录用、不发送通知，不执行招聘流程。只使用与岗位相关的技能和工作经验。",
+  "skills": ["简历推荐", "筛选依据", "面试建议"],
+  "model": "rules",
+  "inputs": [
+    {"name": "投递编号", "value": "CV-101"},
+    {"name": "岗位", "value": "后端开发工程师"},
+    {"name": "岗位技能", "value": "Python、SQL、Redis"},
+    {"name": "最低年限", "value": "3"},
+    {"name": "相关经验年数", "value": "4"},
+    {"name": "简历摘要", "value": "使用 Python 开发交易服务，负责 SQL 性能优化和 Redis 缓存方案。"}
+  ],
+  "outputs": [
+    {"name": "reference", "value": "{{投递编号}}"},
+    {"name": "advice", "value": "{{简历推荐}}"},
+    {"name": "evidence", "value": "{{筛选依据}}"},
+    {"name": "question", "value": "{{面试建议}}"}
+  ]
+}

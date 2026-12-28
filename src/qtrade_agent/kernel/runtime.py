@@ -21,6 +21,9 @@ from qtrade_agent.domain.models import (
 from qtrade_agent.domain.models import RunStatus as R
 from qtrade_agent.domain.models import StepStatus as S
 from qtrade_agent.domain.models import WaitingReason as W
+from qtrade_agent.employees.agent import Models
+from qtrade_agent.employees.library import EmployeeLibrary
+from qtrade_agent.employees.manager import Employees
 from qtrade_agent.engine.contracts import Agent, Settings
 from qtrade_agent.engine.graph import Context, UncertainWrite, build_graph
 from qtrade_agent.evaluation.manager import Evaluations
@@ -34,6 +37,8 @@ from qtrade_agent.observability.queries import Observability
 from qtrade_agent.orchestration.supervisor import Supervisor
 from qtrade_agent.persistence.sqlite import Repository
 from qtrade_agent.session.manager import Sessions
+from qtrade_agent.skills.registry import SkillRegistry
+from qtrade_agent.tools.registry import ToolRegistry
 from qtrade_agent.workspace.manager import Workspaces
 
 
@@ -357,8 +362,22 @@ class Runs:
 
 
 class AgentRuntime:
-    def __init__(self, repo, graph, agents, settings, governance, prices):
-        self.agents = MappingProxyType(dict(agents))
+    def __init__(
+        self,
+        repo,
+        graph,
+        agents,
+        settings,
+        governance,
+        prices,
+        employee_models=None,
+        employee_tools=None,
+        employee_skills=None,
+    ):
+        self._roles = dict(agents)
+        if any(name.startswith("employee.") for name in agents):
+            raise ValueError("employee. is reserved for versioned employees")
+        self.agents = MappingProxyType(self._roles)
         self.settings = settings
         self.graph = graph
         self.repo = repo
@@ -375,6 +394,10 @@ class AgentRuntime:
         self.steps = Steps(repo)
         self.attempts = Attempts(repo)
         self.evaluations = Evaluations(self)
+        library = EmployeeLibrary(
+            agents, governance, employee_tools or ToolRegistry(), employee_skills or SkillRegistry()
+        )
+        self.employees = Employees(self, employee_models or {}, library)
 
     @classmethod
     @asynccontextmanager
@@ -386,6 +409,9 @@ class AgentRuntime:
         settings: Settings | None = None,
         governance: Governance | None = None,
         prices: dict[tuple[str, str], ModelPrice] | None = None,
+        employee_models: Models | None = None,
+        employee_tools: ToolRegistry | None = None,
+        employee_skills: SkillRegistry | None = None,
     ):
         root = Path(directory)
         settings = settings or Settings()
@@ -399,6 +425,9 @@ class AgentRuntime:
                     settings,
                     governance or Governance(),
                     prices,
+                    employee_models,
+                    employee_tools,
+                    employee_skills,
                 )
                 await runtime.evaluations.interrupt_abandoned()
                 try:

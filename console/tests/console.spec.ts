@@ -5,7 +5,7 @@ test("overview, delegation, approval, stream, trace and usage", async ({
 }) => {
   const errors: string[] = [];
   page.on("pageerror", (e) => errors.push(e.message));
-  await page.goto("/");
+  await page.goto("/#overview");
   await expect(page.getByText("运行趋势")).toBeVisible();
   await page.getByLabel("统计周期").selectOption("7d");
   await expect(page.locator(".pie")).toBeVisible();
@@ -75,7 +75,7 @@ test("responsive navigation, search and role availability", async ({
   page,
 }) => {
   await page.setViewportSize({ width: 390, height: 844 });
-  await page.goto("/");
+  await page.goto("/#overview");
   await expect(page.getByText("最近任务")).toBeVisible();
   expect(
     await page.evaluate(() => document.documentElement.scrollWidth),

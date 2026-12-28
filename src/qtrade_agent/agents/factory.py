@@ -6,6 +6,7 @@ from qtrade_agent.engine.contracts import Decision, Tool
 from qtrade_agent.governance.policy import Permissions
 from qtrade_agent.models.base import ModelProvider
 from qtrade_agent.models.codex_cli import CodexCLIProvider
+from qtrade_agent.models.jev import JevProvider, JevQuestion
 from qtrade_agent.orchestration.contracts import delegation_tool
 from qtrade_agent.skills.registry import Skill, SkillRegistry, skill_tools
 from qtrade_agent.tools.registry import ToolRegistry, definitions
@@ -106,7 +107,11 @@ def build_agent(
 ) -> ModelAgent:
     # An explicitly supplied registry remains an allowlist, even when empty.
     if providers is None:
-        providers = {"codex": CodexCLIProvider()}
+        if spec.model.provider == "jev":
+            if spec.tools or spec.subagents or spec.skills or spec.context.history_turns:
+                raise ValueError("Tiny-Jev requires a single turn without tools or delegation")
+            JevQuestion(instructions=spec.instructions, options=spec.model.choices)
+        providers = {"codex": CodexCLIProvider(), "jev": JevProvider()}
     if spec.model.provider not in providers:
         raise ValueError(f"Unknown model provider: {spec.model.provider}")
     return ModelAgent(spec, providers[spec.model.provider], tools or {}, skills or SkillRegistry())

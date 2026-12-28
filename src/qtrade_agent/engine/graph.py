@@ -26,7 +26,7 @@ from qtrade_agent.domain.models import AttemptStatus as A
 from qtrade_agent.domain.models import StepStatus as S
 from qtrade_agent.engine.contracts import Agent, Decision, Settings
 from qtrade_agent.kernel.lifecycle.manager import Lifecycle
-from qtrade_agent.models.base import ModelResponse
+from qtrade_agent.models.base import LocalDecisions, ModelError, ModelResponse
 from qtrade_agent.orchestration.supervisor import Supervisor
 from qtrade_agent.tools.context import ToolContext, _current
 from qtrade_agent.tools.executor import check_approval, execute
@@ -76,10 +76,15 @@ async def tracked(runtime: Runtime[Context], step: Step, action):
         lg_node_attempt=info.node_attempt,
         lg_checkpoint_id=info.checkpoint_id,
     )
+    single = (
+        step.type == StepType.MODEL_CALL
+        and isinstance(ctx.agent, ModelAgent)
+        and getattr(ctx.agent.provider, "single_attempt", False) is True
+    )
+    # Providers with internal retries can spend the same total budget on one invocation.
+    timeout = ctx.settings.timeout_seconds * (ctx.settings.max_attempts if single else 1)
     try:
-        async with asyncio.timeout(
-            None if step.type == StepType.SUBAGENT else ctx.settings.timeout_seconds
-        ):
+        async with asyncio.timeout(None if step.type == StepType.SUBAGENT else timeout):
             result = await action(attempt)
             if not (step.type == StepType.TOOL_CALL and isinstance(result, ArtifactDraft)):
                 result = JSON.validate_python(result)
@@ -94,8 +99,20 @@ async def tracked(runtime: Runtime[Context], step: Step, action):
         if step.operation_id:
             lifecycle.end(ctx.run, attempt, A.UNKNOWN, error=error)
             raise UncertainWrite(step.id) from exc
-        retry = isinstance(exc, TRANSIENT) and info.node_attempt < ctx.settings.max_attempts
+        retry = (
+            not single
+            and isinstance(exc, TRANSIENT)
+            and info.node_attempt < ctx.settings.max_attempts
+        )
         status = A.TIMED_OUT if isinstance(exc, TimeoutError) else A.FAILED
+        if single and isinstance(exc, TRANSIENT):
+            message = (
+                f"模型调用超时（{timeout:g} 秒），请检查网络与模型服务"
+                if isinstance(exc, TimeoutError)
+                else "模型服务连接失败，请检查网络与模型配置"
+            )
+            lifecycle.end(ctx.run, attempt, status, error=message)
+            raise ModelError(message) from exc
         lifecycle.end(ctx.run, attempt, status, error=error, retry=retry)
         raise
     return lifecycle.end(ctx.run, attempt, A.SUCCEEDED, output=result)
@@ -106,10 +123,15 @@ async def decide(state: State, runtime: Runtime[Context]):
     n = state["round_no"] + 1
     if n > ctx.settings.max_rounds:
         raise RuntimeError("Decision round limit exceeded")
+    local = (
+        isinstance(ctx.agent, ModelAgent)
+        and isinstance(ctx.agent.provider, LocalDecisions)
+        and ctx.agent.provider.is_local_decision(n)
+    )
     step = ctx.lifecycle.plan(
         ctx.run,
         f"{n}:model",
-        StepType.MODEL_CALL,
+        StepType.LOCAL_DECISION if local else StepType.MODEL_CALL,
         ctx.task.agent,
         {"round": n},
         state.get("batch", []),
@@ -143,7 +165,8 @@ async def decide(state: State, runtime: Runtime[Context]):
                 dropped_rounds=prompt.dropped_rounds,
             )
             response = ModelResponse.model_validate(await agent.provider.generate(prompt.request))
-            ctx.lifecycle.model_completed(ctx.run, attempt, response.usage)
+            if not local:
+                ctx.lifecycle.model_completed(ctx.run, attempt, response.usage)
             decision = agent.validate(response.decision, round_no=n, active=active)
         else:
             decision = Decision.model_validate(

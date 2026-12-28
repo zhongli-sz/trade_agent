@@ -20,6 +20,8 @@ uv run --frozen python examples/demo.py
 | 增加工具或技能 | [分析员角色](../agents/analyst/agent.yaml)、[技能包](../skills/sample-comparison/SKILL.md)、[工具装配](../examples/capabilities.py) | 核对应用注册名、角色授权列表、技能工具依赖。MCP 连接要覆盖整个 Runtime 生命周期 |
 | 让角色协作 | [主管示例](../examples/supervisor.py)、[治理策略](../src/qtrade_agent/governance/policy.py) | 把下属注册名列入 `subagents`，检查子任务状态和需要转交的产物 |
 | 在服务中开放角色 | [示例服务](../examples/service.py)、[应用工厂](../src/qtrade_agent/service/app.py) | 将角色加入服务的 `agents` 映射，核对 `entrypoints`。前端独立演示使用[另一组角色](../examples/console_demo.py) |
+| 修改数字员工 | [岗位约束](../src/qtrade_agent/employees/models.py)、[岗位管理](../src/qtrade_agent/employees/manager.py)、[工作台](../console/src/studio/Studio.tsx) | 对照[管理接口](digital-employees.md#管理接口)，分别验证草稿修订、发布版本和调用方权限 |
+| 修改知识库或能力库 | [文件解析](../src/qtrade_agent/service/documents.py)、[检索与计算](../src/qtrade_agent/employees/knowledge.py)、[能力授权](../src/qtrade_agent/employees/library.py) | 验证文档换版、同名章节冲突、Skill 依赖和服务重启后的配置检查 |
 | 修改控制台 | [页面入口](../console/src/main.tsx)、[请求封装](../console/src/api.tsx)、[运行详情](../console/src/runs.tsx) | 对照 [HTTP 接口](service.md)，验证登录、审批、断线续读和页面刷新 |
 
 ## 给 Agent 接入一个只读工具
@@ -120,10 +122,18 @@ PY
 | 功能 | 现有测试 |
 | --- | --- |
 | 状态、重试、审批、进程中断 | [运行时](../tests/test_runtime.py) · [恢复](../tests/test_recovery.py) |
-| 角色、上下文、模型适配 | [模型](../tests/test_model_agents.py) · [Codex CLI](../tests/test_codex_cli.py) |
+| 角色、上下文、模型适配 | [模型](../tests/test_model_agents.py) · [Codex CLI](../tests/test_codex_cli.py) · [Tiny-Jev](../tests/test_jev.py) |
 | 参数校验、技能和 MCP | [工具与技能](../tests/test_skills_tools.py) · [MCP](../tests/test_mcp.py) |
 | 数据隔离和跨任务复用 | [会话与记忆](../tests/test_sessions_memory.py) · [工作空间与产物](../tests/test_workspace_artifacts.py) |
+| 岗位发布、制度检索、外部调用 | [岗位与知识库](../tests/test_employees.py) · [能力库](../tests/test_employee_library.py) · [工作台](../console/tests/studio.spec.ts) |
 | 委派、服务和前端 | [主管](../tests/test_supervisor.py) · [HTTP](../tests/test_service.py) · [Playwright](../console/tests/console.spec.ts) |
+
+改动数字员工时可先运行以下测试。浏览器测试需先安装前端依赖，见[控制台测试说明](console.md#接口与测试)。手动核对文档导入、事项匹配和公式时，可使用[员工手册测试题](handbook-tests.md)。
+
+```sh
+uv run --frozen pytest -q tests/test_employees.py tests/test_employee_library.py tests/test_codex_cli.py
+npm --prefix console test -- studio.spec.ts
+```
 
 完整 Python 测试、静态检查和构建命令如下。构建产物在 `dist/`，前端需要[单独构建和测试](console.md#接口与测试)。
 
@@ -148,5 +158,14 @@ uv build
 | `Runtime directory already in use` | 检查是否另有脚本或服务占用目录。关闭原实例或换用独立目录，HTTP 服务每个目录只启动一个 worker |
 | `Restore the saved agent version and settings before continuing` | 比对 `run.config_snapshot` 和当前角色、可达子角色、工具、技能、治理策略及 Settings。恢复原配置后继续，后续修改实现时同步更新角色版本 |
 | 离线示例成功，在线调用失败 | 先确认启动参数。使用 Codex 时检查登录和 YAML 中的模型名，使用 `--live` 时检查模型环境变量。注意模型密钥与本地 HTTP 服务令牌共用变量名 `QTRADE_API_KEY`，请分开使用。见[模型指南](model-agents.md) |
+
+### 数字员工排障
+
+| 现象 | 检查和处理 |
+| --- | --- |
+| 切换模型配置后仍是原来的示例 | 演示数据只在新目录初始化。先检查 `/v1/digital-employees/catalog`，再新建岗位或换用空的 `QTRADE_STUDIO_DIR`，保留原目录 |
+| 草稿通过，外部请求却失败 | 比对当前 `release.profile` 的字段及事项，核对系统授权。用「测试调用」验证发布版本，再用该系统的密钥验证 `/invoke`。执行失败时按 `run_id` 查看执行树 |
+| 重启后提示模型或能力配置已变化 | 核对模型别名、模型配置、工具来源和定义、Skill 文件。恢复原配置，或修改岗位配置并重新发布。重复发布同一草稿会复用旧版本 |
+| 岗位版本没变，计算结果变了 | 检查返回的 `citations` 与 `facts`。关联文档按检索时的最新版读取，先核对引用版本与章节 |
 
 反馈问题时可提供运行命令、角色版本、Run ID、失败的步骤和经过脱敏的错误信息。输入、工具参数、审批载荷及 SQLite 文件可能包含业务数据，分享前请检查内容。

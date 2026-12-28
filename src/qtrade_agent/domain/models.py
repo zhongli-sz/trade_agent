@@ -63,6 +63,7 @@ class AttemptReason(StrEnum):
 
 
 class StepType(StrEnum):
+    LOCAL_DECISION = "local_decision"
     MODEL_CALL = "model_call"
     APPROVAL = "approval"
     TOOL_CALL = "tool_call"

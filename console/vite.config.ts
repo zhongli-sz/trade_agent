@@ -1,4 +1,4 @@
-import { defineConfig } from "vite";
+import { defineConfig, type ProxyOptions } from "vite";
 import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { once } from "node:events";
@@ -40,7 +40,18 @@ export default defineConfig(async ({ command }) => {
         ? {
             "/v1/": {
               target,
-              headers: demo ? { Authorization: "Bearer " + key } : undefined,
+              configure(
+                proxy: Parameters<NonNullable<ProxyOptions["configure"]>>[0],
+              ) {
+                if (demo)
+                  proxy.on("proxyReq", (outgoing, request) => {
+                    if (
+                      !request.headers.authorization &&
+                      !request.url?.split("?")[0].endsWith("/invoke")
+                    )
+                      outgoing.setHeader("Authorization", "Bearer " + key);
+                  });
+              },
             },
           }
         : undefined,

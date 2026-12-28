@@ -1,10 +1,10 @@
 # QTrade Agent
 
-QTrade Agent 是一个基于 Python、Pydantic 和 LangGraph 的本地 Agent 运行时。应用提供角色、决策逻辑和工具，运行时负责并行执行、失败重试、人工审批和进度保存。你可以用 Python SDK 嵌入应用，也可以启动 HTTP 服务，在 Web Console 中跟踪任务。
+QTrade Agent 是一个基于 Python、Pydantic 和 LangGraph 的本地 Agent 运行时。应用提供角色、决策逻辑和工具，运行时负责并行执行、失败重试、人工审批和进度保存。你可以用 Python SDK 嵌入应用，也可以启动 HTTP 服务，在 Web Console 中跟踪任务。通过数字员工工作台，还可以把岗位发布成业务系统可调用的接口，按约定的字段返回结果。
 
 以样本研究为例，主管可以同时安排分析和质检，再把生成的报告交给复核员。每次调用、重试和审批都有记录，方便定位哪一步出了问题。仓库示例使用模拟数据，项目不包含实盘交易网关。
 
-**阅读路线**　[版本更新说明](CHANGELOG.md) · [跟着一次运行读源码](docs/architecture.md) · [开发、测试与排障](docs/development.md) · [Web Console](docs/console.md) · [HTTP API](docs/service.md) · [评测与回归测试](docs/evaluations.md)
+**阅读路线**　[版本更新说明](CHANGELOG.md) · [数字员工接入指南](docs/digital-employees.md) · [跟着一次运行读源码](docs/architecture.md) · [开发、测试与排障](docs/development.md) · [Web Console](docs/console.md) · [HTTP API](docs/service.md) · [评测与回归测试](docs/evaluations.md)
 
 ## 快速开始
 
@@ -41,10 +41,14 @@ Step 5  approval   initial/interrupted → resume/succeeded
 
 ```sh
 npm --prefix console ci
-npm --prefix console run dev
+QTRADE_EMPLOYEE_CODEX_MODEL= QTRADE_EMPLOYEE_OLLAMA_MODEL= \
+  QTRADE_EMPLOYEE_CHAT_MODEL= QTRADE_EMPLOYEE_JEV_MODEL= \
+  npm --prefix console run dev
 ```
 
-打开 [管理控制台](http://127.0.0.1:5173/)，从「新建任务」选择 Supervisor，在运行详情批准或拒绝子任务。演示自动启动临时后端，预置的历史、价格和模型用量都为模拟数据。停止后不会保留操作。连接已有服务、部署静态资源及测试方法见 [Web Console 使用指南](docs/console.md)。
+上面的命令临时禁用数字员工的模型后端，退出后清除演示数据。打开[数字员工工作台](http://127.0.0.1:5173/#people)，选择「财务报销专员 → 试运行」。把报销金额改为 `1160`，已交凭证改为「发票、行程单」，再点「运行样例」，检查金额和凭证是否都通过核对。也可以[在本机验证发布、签发密钥和外部调用](docs/digital-employees.md#离线验证发布与调用)。
+
+要体验 Prompt 岗位、知识库和 MCP 工具，可用 `QTRADE_STUDIO_DIR=.qtrade/studio npm --prefix console run dev` 保留数据。示例会检测本机 Codex CLI 和 Ollama，模型试运行可能发送输入并消耗额度。详见[模型配置](docs/digital-employees.md#本地使用)。从[开发控制台](http://127.0.0.1:5173/#overview)可查看任务与执行树。连接已有服务及部署方法见 [Web Console 使用指南](docs/console.md)。
 
 ### 运行回归测试
 
@@ -59,7 +63,7 @@ export QTRADE_API_KEY="$(openssl rand -hex 32)"
 uv run --frozen python examples/service.py
 ```
 
-服务监听 `127.0.0.1:8000`。打开 [API 文档](http://127.0.0.1:8000/docs) 查看接口。示例使用离线模型和模拟用量，主管委派的检查需要人工审批。完整请求、SSE 续读、Trace、计费和 Prometheus 配置见 [服务化与可观测性](docs/service.md)。
+服务监听 `127.0.0.1:8000`。打开 [API 文档](http://127.0.0.1:8000/docs) 查看接口。示例中的主管使用离线模型和模拟用量，委派的检查需要人工审批。数字员工单独读取[模型配置](examples/employee_models.py)，业务系统使用岗位专用密钥。完整请求、SSE 续读、Trace、计费和 Prometheus 配置见 [服务化与可观测性](docs/service.md)。
 
 ## 用角色配置驱动 Agent
 
@@ -76,7 +80,7 @@ agent = make_agent(spec, mode="offline")
 print(spec.name, list(agent.tools))
 ```
 
-预期输出为 `researcher ['lookup_sample']`。`make_agent` 是示例的装配函数，内部用 `build_agent` 注入工具和模型提供方。省略 `providers` 时，`build_agent` 自动注册 Codex CLI。把 `{spec.name: agent}` 传给 `AgentRuntime.open` 即可使用下文的 SDK。配置参数、上下文策略和扩展方式见 [模型与上下文指南](docs/model-agents.md)。
+预期输出为 `researcher ['lookup_sample']`。`make_agent` 是示例的装配函数，内部用 `build_agent` 注入工具和模型提供方。省略 `providers` 时，`build_agent` 内置 Codex CLI 和 [Tiny-Jev 本地分类](docs/model-agents.md#用-tiny-jev-做本地分类)。把 `{spec.name: agent}` 传给 `AgentRuntime.open` 即可使用下文的 SDK。配置参数、上下文策略和扩展方式见 [模型与上下文指南](docs/model-agents.md)。
 
 ### 用本机 Codex CLI 调试
 
@@ -149,7 +153,7 @@ asyncio.run(main())
 | 模块 | 源码 | 职责 |
 | --- | --- | --- |
 | AgentSpec | [spec.py](src/qtrade_agent/agents/spec.py) · [factory.py](src/qtrade_agent/agents/factory.py) | 角色加载、工具筛选、模型绑定 |
-| Model Provider | [base.py](src/qtrade_agent/models/base.py) · [codex_cli.py](src/qtrade_agent/models/codex_cli.py) · [openai_compatible.py](src/qtrade_agent/models/openai_compatible.py) | 异步请求、结构化决策与用量 |
+| Model Provider | [base.py](src/qtrade_agent/models/base.py) · [codex_cli.py](src/qtrade_agent/models/codex_cli.py) · [openai_compatible.py](src/qtrade_agent/models/openai_compatible.py) · [ollama.py](src/qtrade_agent/models/ollama.py) · [jev.py](src/qtrade_agent/models/jev.py) | 异步请求、结构化决策与用量 |
 | Context | [builder.py](src/qtrade_agent/context/builder.py) | 角色指令、会话历史、工具消息和预算 |
 | Tool Registry | [registry.py](src/qtrade_agent/tools/registry.py) · [executor.py](src/qtrade_agent/tools/executor.py) | 工具注册、参数校验与执行前审批检查 |
 | Skills | [registry.py](src/qtrade_agent/skills/registry.py) | 技能发现、激活和参考资料读取 |
@@ -159,6 +163,8 @@ asyncio.run(main())
 | Event | [events.py](src/qtrade_agent/kernel/events.py) | 事务提交后通知订阅者，支持历史回放和游标续读 |
 | Engine | [contracts.py](src/qtrade_agent/engine/contracts.py) · [graph.py](src/qtrade_agent/engine/graph.py) | 决策循环、Send 并行分发、RetryPolicy、interrupt 和 checkpoint |
 | SDK | [runtime.py](src/qtrade_agent/kernel/runtime.py) | 注册 Agent、管理任务与执行、查询历史 |
+| 数字员工 | [工作台](console/src/studio/Studio.tsx) · [接口](src/qtrade_agent/service/employees.py) · [岗位管理](src/qtrade_agent/employees/manager.py) · [角色装配](src/qtrade_agent/employees/agent.py) | 草稿与发布、系统授权、试运行和外部调用 |
+| 能力库与知识库 | [能力授权](src/qtrade_agent/employees/library.py) · [制度检索](src/qtrade_agent/employees/knowledge.py) · [文件解析](src/qtrade_agent/service/documents.py) | 只读工具与 Skill 依赖、文档版本和章节引用 |
 | Web Console | [前端](console/src/main.tsx) · [资源接口](src/qtrade_agent/service/resources.py) | 运行概览、对话、审批、任务追踪与资源管理 |
 | Service | [HTTP API](src/qtrade_agent/service/app.py) | 角色入口管理、任务控制、审批、事件订阅 |
 | Observability | [查询](src/qtrade_agent/observability/queries.py) | 执行树、模型用量、预估费用和运行指标 |
@@ -215,7 +221,7 @@ run = await rt.runs.wait(run.id)
 
 ## 运行边界
 
-- 默认 `Settings(max_rounds=12, max_attempts=3, timeout_seconds=60, retry_delay=0.1)`。轮数含最终决策。仅决策和读取中的 TimeoutError、ConnectionError 启用节点重试，尝试上限包含首次。审批等待不占用执行中的超时时间。
+- 默认 `Settings(max_rounds=12, max_attempts=3, timeout_seconds=60, retry_delay=0.1)`。轮数含最终决策。仅决策和读取中的 TimeoutError、ConnectionError 启用节点重试，尝试上限包含首次。审批等待不占用执行中的超时时间。启用 `single_attempt=True` 的模型适配器将多次尝试的时间合并到一次调用，见[模型指南](docs/model-agents.md#用-codex-cli-调试)。
 - 每个数据目录由一个 Runtime 独占。业务状态与事件共用 `lifecycle.sqlite` 事务，图检查点由 `graph.sqlite` 单独提交，`owner.sqlite` 提供进程锁。适用于本机开发和测试，尚未实现分布式租约、PostgreSQL 适配与迁移。请保管好本地数据，输入、工具结果和错误可能包含敏感信息。
 - Agent 版本由接入方维护。决策或工具实现变更时应更新版本。配置式 Agent 可以按 `session_id` 注入近期成功对话，默认关闭。通过 `context.memory_items` 启用显式写入的记忆，默认值为 0。
 - [生命周期设计草案](docs/agent-lifecycle.md) 描述长期目标。[运行时测试](tests/test_runtime.py) 、[进程故障测试](tests/test_recovery.py) 和 [模型测试](tests/test_model_agents.py) 展示已实现的行为。

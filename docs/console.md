@@ -9,12 +9,30 @@ npm --prefix console ci
 npm --prefix console run dev
 ```
 
-在终端显示的本机地址打开页面，默认是 [127.0.0.1:5173](http://127.0.0.1:5173/)。未配置 `QTRADE_API_URL` 时，Vite 启动[演示后端](../examples/console_demo.py)，用随机端口、临时操作员令牌和临时 SQLite 目录。代理只为此演示添加凭据。请勿将开发服务器对公网开放。
+在终端显示的本机地址打开页面，默认是 [127.0.0.1:5173](http://127.0.0.1:5173/)。未配置 `QTRADE_API_URL` 时，Vite 启动[演示后端](../examples/console_demo.py)，用随机端口、临时操作员令牌和临时 SQLite 目录。代理仅为未带认证头的演示管理请求添加凭据。`/invoke` 始终需要调用方提供岗位专用密钥。请勿将开发服务器对公网开放。
+
+### 数字员工工作台
+
+首页是[数字员工目录](http://127.0.0.1:5173/#people)。草稿、已发布的版本和系统授权都保存在服务端。使用 `QTRADE_STUDIO_DIR=.qtrade/studio npm --prefix console run dev` 可让开发服务保留这些数据。创建和调试岗位、启用模型、签发密钥和外部调用的方法见[数字员工接入指南](digital-employees.md)。
+
+新目录中的样例取决于首次启动时的[生成模型配置](digital-employees.md#本地使用)。重启后会保留原有岗位。
+
+| 体验目标 | 操作 |
+| --- | --- |
+| 规则核对 | 用[离线命令](../README.md#体验-agent-web-console)启动，打开[财务报销专员](http://127.0.0.1:5173/#people/expense-review/trial)。将报销金额改为 `1160`，在「已交凭证」补充行程单，再运行一次，核对两个疑点是否消失 |
+| 制度检索 | 配置生成模型后用新目录启动，打开[财务专员](http://127.0.0.1:5173/#people/finance/trial)，运行差旅住宿报销样例。核对引用章节、每晚标准和申报差额。更多案例见[员工手册测试](handbook-tests.md) |
+| 招聘 | 在[招聘专员](http://127.0.0.1:5173/#people/resume-review/trial)的规则样例里补充 Redis 经历，观察匹配词变化。Prompt 模板支持简历筛选、招聘需求整理和面试提纲 |
+
+[能力库](http://127.0.0.1:5173/#library)展示只读工具和 Skills，[知识库](http://127.0.0.1:5173/#knowledge)管理制度版本。草稿试运行通过后，发布岗位并到[系统接入](http://127.0.0.1:5173/#connections)添加调用方。「查看执行树」可跳到开发控制台检查步骤和尝试。
+
+### 开发控制台
+
+点击右上角「开发控制台」或打开[运行概览](http://127.0.0.1:5173/#overview)，使用已有的 Agent 运行时。
 
 - 预置历史是合成的终态记录，用来展示趋势和用量。演示价格和 Token 不对应真实账单。
 - 新任务、委派、检查点、审批、文件和记忆操作通过运行时执行。离线模型给出确定的示例回复，不连接外部模型或市场数据。
 - 选择 Supervisor 创建任务，打开「实时事件」观察子任务。回到详情批准检查，在「执行树」展开 Step 查看 Attempt。拒绝后子 Run 会失败，主管仍可成功完成状态汇报。
-- 按 Ctrl+C 退出开发服务器。演示数据随临时后端退出而清除，已有的 `.qtrade/` 数据不会被导入。
+- 按 Ctrl+C 退出开发服务器。未指定持久化目录时，演示数据随临时后端退出而清除。
 
 ## 使用持久化服务
 
@@ -63,7 +81,7 @@ QTRADE_API_URL=http://127.0.0.1:8000 npm --prefix console run dev
 
 ## 接口与测试
 
-沿用[第六阶段 API](service.md)。新增的 `/v1/overview`、`/v1/activity`、`/v1/events`、`/v1/workspaces`、`/v1/sessions`、`/v1/memory` 和 `/v1/artifacts` 均受同一 Bearer 认证保护。完整参数和响应可以从服务的 `/docs` 查看。
+开发控制台使用 [HTTP API](service.md)。 `/v1/overview`、`/v1/activity`、`/v1/events`、`/v1/workspaces`、`/v1/sessions`、`/v1/memory` 和 `/v1/artifacts` 均受同一 Bearer 认证保护。完整参数和响应可以从服务的 `/docs` 查看。
 
 ```sh
 uv run --frozen pytest -q -W error
@@ -71,4 +89,4 @@ npm --prefix console run build
 npm --prefix console test
 ```
 
-Playwright 测试默认使用本机 Chrome，并在端口 5180 启动独立演示。若使用 Playwright 安装的 Chromium，可设置 `PW_CHANNEL=chromium`。测试覆盖审批、实时事件、重跑、会话、记忆、产物、移动导航和入口开关。
+Playwright 测试默认使用本机 Chrome，并在端口 5180 启动独立演示，使用临时数据目录。若使用 Playwright 安装的 Chromium，可设置 `PW_CHANNEL=chromium`。测试覆盖岗位配置、试运行、系统密钥与外部调用、审批、实时事件、重跑、会话、记忆、产物、移动导航和入口开关。

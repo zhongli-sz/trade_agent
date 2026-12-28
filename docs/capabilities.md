@@ -98,12 +98,20 @@ Streamable HTTP 使用 `await clients.connect_http("market", url=endpoint, heade
 | 版本与恢复 | 同一服务的地址、实现或访问范围改变时更新 connect 方法的 version 参数。重启后先重连并重新装配 Agent，再恢复 Run。快照包含来源、版本、输入定义和审批策略 |
 | 连接生命周期 | 连接时分页发现工具，关闭时移除本次注册项。当前没有自动重连和动态工具刷新，重新连接后应重新装配角色 |
 
+### 数字员工的能力库
+
+普通角色用 `AgentSpec.tools` 和 `AgentSpec.skills` 指定权限。数字员工只能使用应用显式共享的能力。参考[示例注册表](../examples/capabilities.py)中的 `sample_capabilities`，它在同一个异步上下文中注册本地 `difference`、连接示例 MCP 服务并发现 Skills。
+
+- 通过 HTTP 服务接入时，传入 `create_app(..., employee_capabilities=sample_capabilities)`。传入工厂函数，服务会在启动和关闭时管理连接。直接使用 SDK 时，在注册表有效期内将 `employee_tools=tools, employee_skills=skills` 传给 `AgentRuntime.open`。
+- 在 `GET /v1/digital-employees/catalog` 查看可选项。工具或 Skill 的 `reason` 非空时，先检查它是否仅授权给其他角色、依赖缺失、需要审批或受策略限制。只读的本地工具也可作为 Skill 的依赖。
+- 岗位的 `mcp_tools` 存放单独授权的 MCP 调用名，`agent_skills` 存放需要预加载的 Skill 名，`skills` 存放内置规则。选择 `sample-comparison` 时会一并绑定 `demo__sample_lookup` 和 `difference`。实际操作见[能力库指南](digital-employees.md#从能力库增强数字员工)。
+
 ## 4. 观测与测试
 
 `context.built` 中的 active_skills 记录当前激活技能。普通工具每次尝试产生 `tool.started` 和 `tool.completed`，后者包含状态和耗时，可用 attempt_id 与步骤关联。外部写入失联时，查看 operation_id 进行业务核实。
 
 ```sh
-uv run --frozen pytest -q tests/test_skills_tools.py tests/test_mcp.py
+uv run --frozen pytest -q tests/test_skills_tools.py tests/test_mcp.py tests/test_employee_library.py
 ```
 
 [技能和工具测试](../tests/test_skills_tools.py) 覆盖文件边界、按需加载、审批与恢复。[MCP 测试](../tests/test_mcp.py) 使用真实 stdio 子进程与进程内 ASGI 服务，覆盖工具调用、命名冲突、资源、提示词和写入审批。

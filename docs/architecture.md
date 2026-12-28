@@ -9,6 +9,7 @@
 ```mermaid
 flowchart TD
     UI["Web Console"] -->|HTTP / SSE| API["FastAPI 服务"]
+    API --> Employees[数字员工管理] --> RT
     API --> RT["AgentRuntime"]
     App["Python 应用或示例"] --> RT
     RT --> Graph["LangGraph 执行图"]
@@ -55,6 +56,13 @@ flowchart TD
 
 示例仅生成内存文本。接入有外部副作用的工具时须声明 `write=True`，独占一轮，使用 `operation_id` 关联外部回执。结果不明时保持暂停，核实成功后才能补入回执。详见[审批与外部写入](../README.md#审批与外部写入)。
 
+## 数字员工怎样复用执行图
+
+1. [工作台路由](../src/qtrade_agent/service/employees.py)将草稿调试、接入测试和外部调用交给 [Employees.execute](../src/qtrade_agent/employees/manager.py)。调试核对当前 `revision`，接入测试核对当前发布的 `version` 和系统名，外部调用从密钥确定系统身份。
+2. [岗位装配](../src/qtrade_agent/employees/agent.py)把快照编译为 `ModelAgent`。内部注册名形如 `employee.<id>.draft-3` 或 `employee.<id>.v2`。这些角色不出现在普通 HTTP 入口列表里。每次调用都会新建 Task 和 Run，`employee.invoked` 事件记录岗位、修订号、发布版本、来源和模式。
+3. 规则岗位的决策，以及预先安排内置能力、知识检索或加载 Skill 的首轮决策，标记为 `local_decision`。这些步骤仍有 Attempt，跳过 `model.completed`。后续工具和模型步骤沿用同一张图。
+4. 岗位快照保存授权的文档 ID。[检索工具](../src/qtrade_agent/employees/knowledge.py)执行时读取文档最新版。因此比较两次调用时，既要看岗位 `version`，也要看 `citations` 中每份制度的版本。参见[员工手册示例](digital-employees.md#维护员工手册和其他制度)。
+
 ## 怎么查看一次运行
 
 `start` 返回启动时的快照。以下片段可以放在示例的 `async with AgentRuntime.open(...)` 内，在原有审批循环结束后查看最终状态、各步骤依赖和尝试次数。
@@ -80,7 +88,7 @@ for step in steps:
 
 | 位置 | 保存的内容 | 何时用到 |
 | --- | --- | --- |
-| `lifecycle.sqlite` | 任务、运行、步骤、尝试、事件以及记忆和产物等业务数据 | [Lifecycle](../src/qtrade_agent/kernel/lifecycle/manager.py) 把状态变更和对应事件放在同一事务中，供查询和回放 |
+| `lifecycle.sqlite` | 任务、运行、步骤、尝试、事件、记忆、产物、岗位草稿与快照、调用密钥摘要和知识库版本等业务数据 | [Lifecycle](../src/qtrade_agent/kernel/lifecycle/manager.py) 把状态变更和对应事件放在同一事务中，供查询和回放 |
 | `graph.sqlite` | LangGraph 检查点 | 通过 `thread_id` 找回图进度，当前取值与 Run ID 相同 |
 | `owner.sqlite` | SQLite 写锁 | 同一目录只允许一个 Runtime 持有，进程结束时释放 |
 | `workspaces/<id>/files/` | 按需创建的可编辑工作文件 | [工作空间示例](../examples/research_workspace.py) 把 CSV 产物导出到这里，已发布的版本仍在业务库中 |

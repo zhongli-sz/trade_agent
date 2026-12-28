@@ -1,0 +1,207 @@
+[
+  {
+    "id": "expense-review",
+    "draft": {
+      "name": "财务报销专员",
+      "department": "财务部",
+      "portrait": 0,
+      "duties": "核对报销金额与发票明细，检查凭证是否齐全，向费控系统返回疑点和补充材料清单。",
+      "boundaries": "仅提供核对意见。审批、退单与付款由费控系统负责。",
+      "skills": ["金额核对", "凭证检查"],
+      "inputs": [
+        {
+          "name": "报销单号",
+          "value": "BX-2026-0086"
+        },
+        {
+          "name": "报销金额",
+          "value": "1260"
+        },
+        {
+          "name": "发票金额明细",
+          "value": "680, 480"
+        },
+        {
+          "name": "已交凭证",
+          "value": "发票"
+        },
+        {
+          "name": "所需凭证",
+          "value": "发票、行程单"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "单号",
+          "value": "{{报销单号}}"
+        },
+        {
+          "name": "金额核对",
+          "value": "{{金额核对}}"
+        },
+        {
+          "name": "待补材料",
+          "value": "{{凭证检查}}"
+        }
+      ],
+      "model": "rules"
+    },
+    "systems": ["费控系统"]
+  },
+  {
+    "id": "resume-review",
+    "draft": {
+      "name": "招聘专员",
+      "department": "人力资源部",
+      "portrait": 1,
+      "duties": "协助用人部门筛选简历和准备面试，整理岗位技能匹配依据，并针对待核实的经历拟定面试问题。",
+      "boundaries": "只使用与工作相关的技能信息，不做淘汰或录用决定，不发送面试邀请。",
+      "skills": ["技能匹配", "面试要点"],
+      "inputs": [
+        {
+          "name": "候选人编号",
+          "value": "C-208"
+        },
+        {
+          "name": "岗位",
+          "value": "后端工程师"
+        },
+        {
+          "name": "岗位技能",
+          "value": "Python、SQL、Redis"
+        },
+        {
+          "name": "简历摘要",
+          "value": "使用 Python 和 SQL 开发数据服务，维护 PostgreSQL 集群。"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "候选人",
+          "value": "{{候选人编号}} · {{岗位}}"
+        },
+        {
+          "name": "匹配依据",
+          "value": "{{技能匹配}}"
+        },
+        {
+          "name": "建议追问",
+          "value": "{{面试要点}}"
+        }
+      ],
+      "model": "rules"
+    },
+    "systems": ["招聘系统"]
+  },
+  {
+    "id": "contract-review",
+    "draft": {
+      "name": "合同审阅专员",
+      "department": "法务部",
+      "portrait": 2,
+      "duties": "检查采购合同中的关键条款，标注遗漏内容，整理需要法务人员复核的问题。",
+      "boundaries": "不代替法务人员作出判断，不修改或签署合同。",
+      "skills": ["条款检查", "关键词提取"],
+      "inputs": [
+        {
+          "name": "合同编号",
+          "value": "HT-0249"
+        },
+        {
+          "name": "正文",
+          "value": "交付期限为签署后 30 日，付款方式为验收后支付。"
+        },
+        {
+          "name": "关键词",
+          "value": "交付期限、付款方式、违约责任"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "合同",
+          "value": "{{合同编号}}"
+        },
+        {
+          "name": "已提及",
+          "value": "{{关键词提取}}"
+        },
+        {
+          "name": "待复核",
+          "value": "{{条款检查}}"
+        }
+      ],
+      "model": "rules"
+    },
+    "systems": []
+  },
+  {
+    "id": "customer-support",
+    "draft": {
+      "name": "客户服务专员",
+      "department": "客户服务部",
+      "portrait": 3,
+      "duties": "识别客户咨询中的常见问题，提取关键信息，为客服人员准备回复草稿。",
+      "boundaries": "不直接回复客户，不承诺退款或变更订单。",
+      "skills": ["关键词提取", "回复草稿"],
+      "inputs": [
+        {
+          "name": "正文",
+          "value": "订单发货一周了，想查询物流进度。"
+        },
+        {
+          "name": "关键词",
+          "value": "物流、退款、发票"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "咨询类型",
+          "value": "{{关键词提取}}"
+        },
+        {
+          "name": "参考回复",
+          "value": "{{回复草稿}}"
+        }
+      ],
+      "model": "rules"
+    },
+    "systems": ["客服系统"]
+  },
+  {
+    "id": "quote-review",
+    "draft": {
+      "name": "采购比价专员",
+      "department": "采购部",
+      "portrait": 4,
+      "duties": "汇总供应商的含税报价，计算报价差距，为采购人员提供比价参考。",
+      "boundaries": "不确定中标方，不下单，不联系供应商。",
+      "skills": ["报价比较", "差额计算"],
+      "inputs": [
+        {
+          "name": "物料名称",
+          "value": "办公显示器"
+        },
+        {
+          "name": "含税报价",
+          "value": "1480, 1320, 1590"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "物料",
+          "value": "{{物料名称}}"
+        },
+        {
+          "name": "报价区间",
+          "value": "{{报价比较}}"
+        },
+        {
+          "name": "最高与最低差价",
+          "value": "{{差额计算}}"
+        }
+      ],
+      "model": "rules"
+    },
+    "systems": []
+  }
+]

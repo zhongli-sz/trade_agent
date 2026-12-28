@@ -20,6 +20,13 @@ from qtrade_agent import (
 )
 from qtrade_agent.service import create_app
 
+if __package__:
+    from .capabilities import sample_capabilities
+    from .employee_models import employee_models
+else:
+    from capabilities import sample_capabilities
+    from employee_models import employee_models
+
 
 class OfflineLead:
     """Deterministic provider with illustrative usage, no external calls."""
@@ -65,6 +72,10 @@ def build_app():
         Path(os.environ.get("QTRADE_DATA_DIR", ".qtrade/service")),
         {"lead": lead, "reviewer": reviewer},
         api_key=key,
+        employee_models=employee_models(),
+        employee_capabilities=sample_capabilities
+        if os.getenv("QTRADE_SAMPLE_CAPABILITIES") == "1"
+        else None,
         console_dir=os.environ.get("QTRADE_CONSOLE_DIR"),
         prices={("offline", "demo"): ModelPrice(input_per_million="1", output_per_million="2")},
     )

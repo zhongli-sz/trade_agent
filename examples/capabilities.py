@@ -4,6 +4,7 @@ import argparse
 import asyncio
 import json
 import sys
+from contextlib import asynccontextmanager
 from pathlib import Path
 
 from pydantic import BaseModel
@@ -59,7 +60,8 @@ class OfflineProvider:
         return ModelResponse(decision=Decision(actions=actions))
 
 
-async def main(offline: bool = False):
+@asynccontextmanager
+async def sample_capabilities():
     tools = ToolRegistry()
 
     @tools.tool("difference", args_schema=Pair, description="计算 B 减 A")
@@ -67,13 +69,6 @@ async def main(offline: bool = False):
         return args["b"] - args["a"]
 
     skills = SkillRegistry.discover(ROOT / "skills")
-    spec = AgentSpec.load(ROOT / "agents/analyst/agent.yaml")
-    if offline:
-        model = ModelSpec(
-            provider="offline", name="demo", max_output_tokens=spec.model.max_output_tokens
-        )
-        spec = spec.model_copy(update={"model": model})
-    providers = {"offline": OfflineProvider()} if spec.model.provider == "offline" else None
     async with MCPClientManager(tools) as clients:
         await clients.connect_stdio(
             "demo",
@@ -81,6 +76,20 @@ async def main(offline: bool = False):
             args=[str(ROOT / "examples/sample_mcp.py")],
             read_only={"sample.lookup"},
         )
+        # The deliberate failure fixture is only useful to MCP transport tests.
+        tools.unregister("demo__broken")
+        yield tools, skills
+
+
+async def main(offline: bool = False):
+    spec = AgentSpec.load(ROOT / "agents/analyst/agent.yaml")
+    if offline:
+        model = ModelSpec(
+            provider="offline", name="demo", max_output_tokens=spec.model.max_output_tokens
+        )
+        spec = spec.model_copy(update={"model": model})
+    providers = {"offline": OfflineProvider()} if spec.model.provider == "offline" else None
+    async with sample_capabilities() as (tools, skills):
         agent = build_agent(spec, providers=providers, tools=tools, skills=skills)
         async with AgentRuntime.open(".qtrade/capabilities", {spec.name: agent}) as rt:
             task = await rt.tasks.create(spec.name, "比较样本 A 和 B")

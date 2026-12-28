@@ -1,5 +1,18 @@
 # 版本更新说明
 
+## v0.9.0 · 数字员工工作台
+
+- 工作台使用服务端草稿和不可变的发布快照。可调试岗位、查看执行树和最近调用、为调用方签发或撤销密钥。
+- 规则和模型共用 LangGraph 核心。新增 `local_decision` 步骤，区分本地规则与模型调用。内部版本角色使用 `employee.` 前缀。
+- Prompt 岗位可选择 Codex CLI、Ollama 或兼容 Chat Completions 的服务。[Tiny-Jev](docs/model-agents.md#用-tiny-jev-做本地分类) 支持本地工单分流。一个岗位可处理多种事项，分别定义输入和交付字段。示例包含财务核对、简历评分和面试提纲。
+- [能力库](docs/capabilities.md#数字员工的能力库)展示可共享的只读 MCP 工具、Skills 和依赖。[知识库](docs/digital-employees.md#维护员工手册和其他制度)支持按版本发布文档，调用结果可返回引用章节与计算明细。
+
+### 从 v0.8.0 升级
+
+1. 在仓库根目录运行 `uv sync --frozen`，安装新增的 PDF 和 DOCX 解析依赖。使用控制台的部署还需运行 `npm --prefix console ci` 和 `npm --prefix console run build`，更新 `console/dist/`。
+2. 检查已有角色注册名，避免占用 `employee.` 前缀。控制台首页改为 `#people`，原运行概览仍在 `#overview`。开发演示默认使用临时目录，保留岗位请设置 `QTRADE_STUDIO_DIR`。
+3. 先用[离线示例](docs/digital-employees.md#离线验证发布与调用)验证接入。演示后端会自动检测本机模型，按需[启用或禁用](docs/digital-employees.md#本地使用)。操作员令牌与岗位调用密钥分开管理。
+
 ## v0.8.0 · 2026-12-25
 
 从仓库初始版本 `0.4.0` 升级后，可以把一个任务分给多个 Agent，在浏览器中审批和追踪每个分支，再用同一组用例检查角色调整是否引入回归。原有的 Python SDK 和离线示例仍可独立运行。

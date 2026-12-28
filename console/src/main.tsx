@@ -46,6 +46,7 @@ import {
   createRun,
 } from "./api";
 import { Button, Modal, Select, Empty, IconButton, Role } from "./ui";
+import { Studio } from "./studio/Studio";
 import { Evaluations } from "./evaluations";
 import { OverviewPage } from "./overview";
 import { Tasks, Agents, Approvals, Detail, Events, Usage } from "./runs";
@@ -389,7 +390,7 @@ function Shell() {
           />
         )}
         <aside>
-          <a href="#overview" aria-label="QTrade">
+          <a href="#people" aria-label="QTrade">
             <Logo />
           </a>
           <div className="space">
@@ -474,6 +475,9 @@ function Shell() {
             <ChevronRight size={14} className="crumb muted" />
             <span>{section === "run" ? "运行详情" : title}</span>
             <div className="spacer" />
+            <a href="#people" className="positive">
+              数字员工
+            </a>
             <button
               className="search"
               onClick={() => setSearch(true)}
@@ -524,6 +528,12 @@ function Shell() {
 }
 function App() {
   const [connected, set] = useState(demo);
+  const [route, setRoute] = useState(location.hash.slice(1) || "people");
+  useEffect(() => {
+    const sync = () => setRoute(location.hash.slice(1) || "people");
+    window.addEventListener("hashchange", sync);
+    return () => window.removeEventListener("hashchange", sync);
+  }, []);
   useEffect(() => {
     function logout() {
       setToken("");
@@ -533,6 +543,11 @@ function App() {
     window.addEventListener("signout", logout);
     return () => window.removeEventListener("signout", logout);
   }, []);
+  if (
+    connected &&
+    ["people", "connections", "library", "knowledge"].includes(route.split("/")[0])
+  )
+    return <Studio route={route} />;
   return connected ? <Shell /> : <Login connect={() => set(true)} />;
 }
 createRoot(document.getElementById("root")!).render(

@@ -1,0 +1,61 @@
+.lib-card {
+  gap: 15px;
+}
+.lib-type {
+  font-weight: 600;
+  font-size: 13px;
+  color: var(--blue);
+}
+.lib-type.agent_skills {
+  color: #7550bf;
+}
+.lib-type svg {
+  background: #edf3ff;
+  border-radius: 10px;
+  width: 34px;
+  height: 34px;
+  padding: 8px;
+}
+.lib-type.agent_skills svg {
+  background: #f3eeff;
+}
+.lib-card h2 {
+  font-size: 19px;
+  margin-bottom: 2px;
+}
+.lib-links {
+  margin-top: auto;
+  padding-top: 14px;
+  border-top: 1px solid var(--line);
+  font-size: 13px;
+}
+.lib-card .lib-reason {
+  background: #f5f7fb;
+  padding: 10px;
+  border-radius: 9px;
+  text-align: center;
+  color: #57647b;
+}
+.lib-assign {
+  margin-top: 22px;
+}
+.lib-choices {
+  display: grid;
+  gap: 9px;
+  max-height: 325px;
+  overflow: auto;
+}
+.lib-choices button {
+  border: 1px solid var(--line);
+  text-align: left;
+  padding: 12px;
+  border-radius: 10px;
+}
+.lib-choices button[aria-pressed="true"] {
+  background: var(--tint);
+  border-color: #abc1ff;
+}
+.lib-choices button svg {
+  width: 17px;
+  flex-shrink: 0;
+}

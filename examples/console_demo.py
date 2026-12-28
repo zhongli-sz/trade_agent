@@ -35,7 +35,16 @@ from qtrade_agent import (
     build_agent,
 )
 from qtrade_agent.domain.models import new_id, now
+from qtrade_agent.employees.knowledge import Publication
+from qtrade_agent.employees.models import Profile
 from qtrade_agent.service import create_app
+
+if __package__:
+    from .capabilities import sample_capabilities
+    from .employee_models import employee_models
+else:
+    from capabilities import sample_capabilities
+    from employee_models import employee_models
 
 ROLES = {
     "Researcher": ("市场研究与行业信息整理", "分析半导体行业近一周市场动态"),
@@ -115,12 +124,44 @@ def roles():
 
 
 async def seed(directory, agents):
+    models = employee_models()
     # Only terminal fixtures are inserted directly. Waiting runs need real checkpoints.
     async with AgentRuntime.open(
         directory,
         agents,
+        employee_models=models,
         prices={("offline", "demo"): ModelPrice(input_per_million=5, output_per_million=15)},
     ) as rt:
+        rt.employees.knowledge.publish(
+            Publication(
+                title="员工手册",
+                mode="okf",
+                aliases=json.loads(
+                    Path(__file__)
+                    .with_name("employee_handbook_aliases.json")
+                    .read_text(encoding="utf-8")
+                ),
+                body=Path(__file__).with_name("employee_handbook.md").read_text(encoding="utf-8"),
+            ),
+            "employee-handbook",
+        )
+        template_path = Path(__file__).resolve().parents[1] / "console/src/studio/templates.json"
+        templates = json.loads(template_path.read_text(encoding="utf-8"))
+        systems = {t["id"]: t["systems"] for t in templates}
+        generative = [k for k in models if k != "jev"]
+        if generative:
+            templates = json.loads(
+                template_path.with_name("prompts.json").read_text(encoding="utf-8")
+            )
+        for item in reversed(templates):
+            draft = item["draft"]
+            if generative:
+                draft["model"] = generative[0]
+            emp = rt.employees.create(Profile.model_validate(draft), employee_id=item["id"])
+            if systems.get(item["id"]):
+                rt.employees.publish(emp.id, emp.revision)
+                for system in systems[item["id"]]:
+                    rt.employees.grant(emp.id, system)
         await rt.workspaces.rename("default", "量化研究")
         await rt.workspaces.create("策略实验室")
         session = await rt.sessions.create("市场分析与研究")
@@ -254,12 +295,15 @@ async def seed(directory, agents):
 async def main():
     agents = roles()
     with tempfile.TemporaryDirectory(prefix="qtrade-console-") as temp, socket.socket() as sock:
-        directory = Path(temp)
-        await seed(directory, agents)
+        directory = Path(os.environ.get("QTRADE_STUDIO_DIR") or temp)
+        if not (directory / "lifecycle.sqlite").exists():
+            await seed(directory, agents)
         app = create_app(
             directory,
             agents,
             api_key=os.environ["DEMO_KEY"],
+            employee_models=employee_models(),
+            employee_capabilities=sample_capabilities,
             entrypoints=set(agents),
             prices={("offline", "demo"): ModelPrice(input_per_million=5, output_per_million=15)},
         )

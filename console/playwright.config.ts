@@ -12,7 +12,16 @@ export default defineConfig({
   webServer: {
     command: "npm run dev -- --port 5180 --strictPort",
     url: "http://127.0.0.1:5180/v1/agents",
-    env: { QTRADE_API_URL: "", QTRADE_DEMO_TARGET: "", QTRADE_DEMO_SECRET: "" },
+    env: {
+      QTRADE_STUDIO_DIR: "",
+      QTRADE_EMPLOYEE_CODEX_MODEL: "",
+      QTRADE_EMPLOYEE_JEV_MODEL: "",
+      QTRADE_EMPLOYEE_CHAT_MODEL: "",
+      QTRADE_EMPLOYEE_OLLAMA_MODEL: "",
+      QTRADE_API_URL: "",
+      QTRADE_DEMO_TARGET: "",
+      QTRADE_DEMO_SECRET: "",
+    },
     reuseExistingServer: false,
   },
 });

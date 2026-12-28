@@ -44,6 +44,7 @@ from qtrade_agent.models.base import (
     ModelSpec,
 )
 from qtrade_agent.models.codex_cli import CodexCLIProvider
+from qtrade_agent.models.jev import JevAnswer, JevProvider, JevQuestion
 from qtrade_agent.models.openai_compatible import OpenAICompatibleProvider
 from qtrade_agent.observability.models import Metrics, ModelPrice, Trace, UsageReport
 from qtrade_agent.orchestration.contracts import AgentMessage, Delegation
@@ -76,6 +77,9 @@ __all__ = [
     "Evaluation",
     "Expectations",
     "Governance",
+    "JevAnswer",
+    "JevProvider",
+    "JevQuestion",
     "LifecycleError",
     "MCPClientManager",
     "MCPToolError",
