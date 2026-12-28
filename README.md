@@ -199,6 +199,8 @@ flowchart LR
 
 ### 审批与外部写入
 
+[请求幂等、业务结果验收和审批有效期](docs/service.md#请求幂等)包含 SDK 示例与 HTTP 重试约定。
+
 `Tool(handler, requires_approval=True)` 会暂停当前批次。应用向操作人展示 `run.waiting_payload["actions"]`，收到真实布尔决定后调用下列接口。相同审批 ID 和决定可重复投递，冲突决定会被拒绝。拒绝审批会终止当前 Run 并记录失败。
 
 ```python

@@ -113,6 +113,9 @@ function NewTask({
   const [role, setRole] = useState(agent || available[0]?.name || "");
   const [text, setText] = useState("");
   const [file, setFile] = useState(attachment || "");
+  const [tokens, setTokens] = useState(""),
+    [seconds, setSeconds] = useState(""),
+    [cost, setCost] = useState("");
   const { act, busy } = useOp();
   const q = useData<Artifact[]>("artifacts?workspace_id=" + enc(wid));
   function submit(e: FormEvent) {
@@ -124,6 +127,13 @@ function NewTask({
         text.trim(),
         undefined,
         file ? [file] : [],
+        tokens || seconds || cost
+          ? {
+              max_tokens: tokens ? Number(tokens) : undefined,
+              max_seconds: seconds ? Number(seconds) : undefined,
+              max_cost_usd: cost || undefined,
+            }
+          : undefined,
       );
       close();
       go("run/" + run.id);
@@ -170,6 +180,43 @@ function NewTask({
             ))}
           </Select>
         </label>
+        <details>
+          <summary>任务树总预算（可选）</summary>
+          <p className="tiny py-2">
+            主任务和子任务共享额度，等待审批计时。限制费用需已配置模型单价。
+          </p>
+          <div className="grid grid-cols-3 gap-2">
+            <label>
+              Token 上限
+              <input
+                type="number"
+                min="0"
+                value={tokens}
+                onChange={(e) => setTokens(e.target.value)}
+              />
+            </label>
+            <label>
+              总时长（秒）
+              <input
+                type="number"
+                min="0.01"
+                step="any"
+                value={seconds}
+                onChange={(e) => setSeconds(e.target.value)}
+              />
+            </label>
+            <label>
+              费用（美元）
+              <input
+                type="number"
+                min="0"
+                step="any"
+                value={cost}
+                onChange={(e) => setCost(e.target.value)}
+              />
+            </label>
+          </div>
+        </details>
         <div className="actions">
           <Button type="button" onClick={close}>
             取消
@@ -545,7 +592,9 @@ function App() {
   }, []);
   if (
     connected &&
-    ["people", "connections", "library", "knowledge"].includes(route.split("/")[0])
+    ["people", "connections", "library", "knowledge"].includes(
+      route.split("/")[0],
+    )
   )
     return <Studio route={route} />;
   return connected ? <Shell /> : <Login connect={() => set(true)} />;

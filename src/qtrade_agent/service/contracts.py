@@ -2,11 +2,15 @@
 
 from typing import Annotated
 
-from fastapi import Query
+from fastapi import Header, Query
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, StrictBool
 
+from qtrade_agent.domain.models import Acceptance, Budget
 from qtrade_agent.observability.models import RunSpan
 
+IdempotencyKey = Annotated[
+    str | None, Header(alias="Idempotency-Key", min_length=1, max_length=200, pattern=r"\S")
+]
 Limit = Annotated[int, Query(ge=1, le=500)]
 Offset = Annotated[int, Query(ge=0, le=2**63 - 1)]
 NonBlank = Annotated[str, Field(min_length=1, pattern=r"\S")]
@@ -17,6 +21,8 @@ class Command(BaseModel):
 
 
 class CreateTask(Command):
+    budget: Budget | None = None
+    acceptance: Acceptance | None = None
     agent: NonBlank
     input: NonBlank
     session_id: NonBlank | None = None
@@ -51,6 +57,7 @@ class AgentInfo(BaseModel):
 
 
 class RunView(RunSpan):
+    acceptance_failures: tuple[str, ...] = ()
     output: str | None
     error: str | None
     waiting_payload: dict[str, JsonValue]

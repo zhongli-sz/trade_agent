@@ -17,6 +17,7 @@ test("overview, delegation, approval, stream, trace and usage", async ({
   await expect(
     page.getByText("delegation.started", { exact: true }),
   ).toBeVisible();
+  await expect(page.getByText(/审批有效期至/)).toBeVisible();
   await page.getByText("批准执行").click();
   await expect(page.locator(".answer")).toContainText("样本检查已完成");
   await expect(
@@ -136,4 +137,64 @@ test("inspect regressions, retest a baseline and publish a dataset", async ({
   await expect(page.locator("tbody tr")).toContainText("sample");
   await page.getByText("评测历史").click();
   await expect(page.locator("tbody tr").first()).toContainText("新集");
+});
+
+test("network retry reuses the committed task and run", async ({ page }) => {
+  const attempts = new Map<string, string[]>();
+  await page.route(/\/v1\/tasks(?:\/[^/]+\/runs)?$/, async (route) => {
+    const request = route.request();
+    if (request.method() !== "POST") return route.continue();
+    const path = new URL(request.url()).pathname;
+    const keys = attempts.get(path) ?? [];
+    keys.push(request.headers()["idempotency-key"]);
+    attempts.set(path, keys);
+    const result = await route.fetch();
+    expect(result.ok()).toBeTruthy();
+    if (keys.length === 1) return route.abort("failed");
+    return route.fulfill({ response: result });
+  });
+  await page.goto("/#chat");
+  await page.getByLabel("消息", { exact: true }).fill("模拟响应丢失");
+  await page.getByRole("button", { name: "发送", exact: true }).click();
+  await expect(page.getByText(/当前为离线演示/)).toBeVisible();
+  expect(attempts.size).toBe(2);
+  for (const keys of attempts.values()) {
+    expect(keys[0]).toBeTruthy();
+    expect(keys).toEqual([keys[0], keys[0]]);
+  }
+});
+
+test("run budget, recorded inputs, isolated replay and regression draft", async ({
+  page,
+}) => {
+  await page.goto("/#overview");
+  async function submit(limit: string) {
+    await page.getByRole("button", { name: "新建任务", exact: true }).click();
+    await page.getByLabel("执行 Agent").selectOption("Researcher");
+    await page
+      .getByPlaceholder("输入要交给 Agent 的任务…")
+      .fill("核对离线数据");
+    await page.getByText("任务树总预算（可选）").click();
+    await page.getByLabel("Token 上限").fill(limit);
+    await page.getByText("创建并运行").click();
+  }
+  await submit("8000");
+  await expect(page.locator(".answer")).toContainText("离线演示");
+  await page.getByText("调试与回放").click();
+  await expect(page.getByText(/572 \/ 8,000/)).toBeVisible();
+  await page.getByRole("button", { name: "步骤 1 · 尝试 1" }).click();
+  await expect(page.locator("pre")).toContainText("核对离线数据");
+  await page.getByText("开始回放").click();
+  await expect(page.getByText(/回放完成/)).toBeVisible();
+  await page.getByRole("link", { name: "运行概览" }).click();
+  await submit("0");
+  await expect(page.locator(".answer")).toContainText("token budget");
+  await page.getByText("调试与回放").click();
+  await page.getByLabel("期望包含的文本").fill("均值为 13");
+  await page.getByText("生成用例草稿").click();
+  await expect(page.getByLabel("用例 JSON")).toHaveValue(/source_run_id/);
+  await page.getByLabel("评测集名称").fill("预算故障回归");
+  await page.getByText("确认并发布评测集").click();
+  await page.getByRole("button", { name: "评测集", exact: true }).click();
+  await expect(page.getByText("预算故障回归").first()).toBeVisible();
 });

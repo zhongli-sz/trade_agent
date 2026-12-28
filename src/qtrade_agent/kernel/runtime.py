@@ -13,7 +13,9 @@ from langgraph.types import Command
 from qtrade_agent.agents.factory import ModelAgent
 from qtrade_agent.artifacts.manager import Artifacts
 from qtrade_agent.domain.models import (
+    Acceptance,
     Attempt,
+    Budget,
     Run,
     Step,
     Task,
@@ -28,16 +30,20 @@ from qtrade_agent.engine.contracts import Agent, Settings
 from qtrade_agent.engine.graph import Context, UncertainWrite, build_graph
 from qtrade_agent.evaluation.manager import Evaluations
 from qtrade_agent.governance.policy import Governance, PolicyViolation
+from qtrade_agent.kernel import budget
 from qtrade_agent.kernel.events import EventBus
 from qtrade_agent.kernel.lifecycle.manager import Lifecycle
 from qtrade_agent.kernel.lifecycle.transitions import LifecycleError
 from qtrade_agent.memory.manager import Memory
 from qtrade_agent.observability.models import ModelPrice
 from qtrade_agent.observability.queries import Observability
+from qtrade_agent.observability.replay import Recording, Replay, recording, replay
 from qtrade_agent.orchestration.supervisor import Supervisor
+from qtrade_agent.persistence.requests import RequestKey
 from qtrade_agent.persistence.sqlite import Repository
 from qtrade_agent.session.manager import Sessions
 from qtrade_agent.skills.registry import SkillRegistry
+from qtrade_agent.tools.approvals import review, stale
 from qtrade_agent.tools.registry import ToolRegistry
 from qtrade_agent.workspace.manager import Workspaces
 
@@ -54,6 +60,9 @@ class Tasks:
         *,
         workspace_id: str | None = None,
         input_artifact_ids: tuple[str, ...] = (),
+        idempotency_key: str | None = None,
+        acceptance: Acceptance | None = None,
+        budget: Budget | None = None,
     ) -> Task:
         if agent not in self.runtime.agents:
             raise KeyError(agent)
@@ -63,6 +72,9 @@ class Tasks:
             session_id,
             workspace_id=workspace_id,
             input_artifact_ids=input_artifact_ids,
+            idempotency_key=idempotency_key,
+            acceptance=acceptance,
+            budget=budget,
         )
 
     async def get(self, task_id: str) -> Task:
@@ -73,8 +85,8 @@ class Tasks:
     ) -> list[Task]:
         return self.runtime.repo.tasks(workspace_id=workspace_id, session_id=session_id)
 
-    async def rerun(self, task_id: str) -> Run:
-        return self.runtime.runs.enqueue(task_id, rerun=True)
+    async def rerun(self, task_id: str, *, idempotency_key: str | None = None) -> Run:
+        return self.runtime.runs.enqueue(task_id, rerun=True, idempotency_key=idempotency_key)
 
 
 class Steps:
@@ -110,6 +122,15 @@ class Runs:
     async def list(self, task_id: str) -> list[Run]:
         return self.repo.list(Run, task_id)
 
+    def model_input(self, run_id: str, attempt_id: str) -> Recording:
+        return recording(self.repo, run_id, attempt_id)
+
+    def replay(self, run_id: str, *, from_step_id: str | None = None) -> Replay:
+        return replay(self.repo, run_id, from_step_id)
+
+    def budget(self, run_id: str) -> budget.BudgetReport:
+        return budget.report(self.repo, self.repo.get(Run, run_id))
+
     def stream(self, run_id: str, *, after: int = 0):
         return self.runtime.events.stream(run_id, after=after)
 
@@ -125,10 +146,47 @@ class Runs:
             ),
             "graph": "1",
             "agent": self.runtime.agents[task.agent].snapshot(),
-            "settings": self.runtime.settings.model_dump(),
+            "settings": self.runtime.settings.model_dump(mode="json"),
+            **(
+                {
+                    "prices": [
+                        [provider, model, price.model_dump(mode="json")]
+                        for (provider, model), price in sorted(
+                            self.runtime.observability.prices.items()
+                        )
+                    ]
+                }
+                if any(
+                    b and b.max_cost_usd is not None
+                    for b in (task.budget, self.runtime.settings.budget)
+                )
+                else {}
+            ),
         }
 
-    def enqueue(self, task_id: str, *, rerun: bool, delegated: bool = False) -> Run:
+    def enqueue(
+        self,
+        task_id: str,
+        *,
+        rerun: bool,
+        delegated: bool = False,
+        idempotency_key: str | None = None,
+    ) -> Run:
+        request = RequestKey.make(idempotency_key, ("rerun" if rerun else "start", task_id), None)
+        if request and (saved := request.lookup(self.repo, Run)):
+            return saved
+        return self._launch(
+            self.queue(task_id, rerun=rerun, delegated=delegated, request=request), "start"
+        )
+
+    def queue(
+        self,
+        task_id: str,
+        *,
+        rerun: bool,
+        delegated: bool = False,
+        request: RequestKey | None = None,
+    ) -> Run:
         task = self.repo.get(Task, task_id)
         if task.evaluation_id and rerun:
             raise LifecycleError("Start a new evaluation to repeat this case")
@@ -138,17 +196,19 @@ class Runs:
             raise PolicyViolation(f"Agent denied by policy: {task.agent}")
         agent = self.runtime.agents[task.agent]
         history_turns = agent.spec.context.history_turns if isinstance(agent, ModelAgent) else 0
-        run = self.lifecycle.enqueue(
+        return self.lifecycle.enqueue(
             task_id,
             self._snapshot(task),
             rerun=rerun,
+            request=request,
+            budget=self.runtime.settings.budget,
+            acceptance=agent.spec.acceptance if isinstance(agent, ModelAgent) else agent.acceptance,
             history_turns=history_turns,
             memory_items=agent.spec.context.memory_items if isinstance(agent, ModelAgent) else 0,
         )
-        return self._launch(run, "start")
 
-    async def start(self, task_id: str) -> Run:
-        return self.enqueue(task_id, rerun=False)
+    async def start(self, task_id: str, *, idempotency_key: str | None = None) -> Run:
+        return self.enqueue(task_id, rerun=False, idempotency_key=idempotency_key)
 
     def _check(self, run: Run):
         if (driver := self.drivers.get(run.id)) and not driver.done():
@@ -217,6 +277,27 @@ class Runs:
             return run
         if run.waiting_reason != W.APPROVAL or run.waiting_payload["interrupt_id"] != interrupt_id:
             raise LifecycleError("No matching pending approval")
+        if approved:
+            self._check(run)
+            step = self.repo.get(Step, run.waiting_payload["step_id"])
+            agent = self.runtime.agents[self.repo.get(Task, run.task_id).agent]
+            graph_id = step.approval.graph_id if step.approval else interrupt_id
+            try:
+                async with budget.before_deadline(run):
+                    current = await review(step, graph_id, agent.tools, self.runtime.settings)
+            except budget.BudgetExceeded:
+                # Let the driver commit the budget failure without accepting a stale decision.
+                if await self.get(run_id) != run:
+                    raise LifecycleError("Pending approval changed") from None
+                return self._launch(run, "recover")
+            latest = await self.get(run_id)
+            if latest != run:
+                if latest.decisions.get(interrupt_id) is True:
+                    return latest
+                raise LifecycleError("Pending approval changed")
+            if reason := stale(step.approval, current):
+                self.lifecycle.issue_approval(run, step, current, reason)
+                raise LifecycleError(f"Approval {reason}. Review the new pending approval")
         return self._launch(run, "resume", {**run.decisions, interrupt_id: approved})
 
     async def reconcile(self, run_id: str, *, operation_id: str, output) -> Run:
@@ -301,7 +382,7 @@ class Runs:
             for key in owned:
                 self._cancellations.pop(key).set()
 
-    def _pause(self, run: Run, interrupts):
+    async def _pause(self, run: Run, interrupts):
         gate = interrupts[0]
         if gate.value.get("kind") == "subagent":
             children = [{"interrupt_id": item.id, **item.value} for item in interrupts]
@@ -309,7 +390,11 @@ class Runs:
                 run.id, W.SUBAGENT, {"step_id": gate.value["step_id"], "children": children}
             )
         else:
-            self.lifecycle.pause(run.id, W.APPROVAL, {"interrupt_id": gate.id, **gate.value})
+            step = self.repo.get(Step, gate.value["step_id"])
+            agent = self.runtime.agents[self.repo.get(Task, run.task_id).agent]
+            async with budget.before_deadline(run):
+                binding = await review(step, gate.id, agent.tools, self.runtime.settings)
+            self.lifecycle.issue_approval(await self.get(run.id), step, binding)
 
     async def _drive(self, run: Run, mode: str, payload: dict):
         task = self.repo.get(Task, run.task_id)
@@ -328,33 +413,45 @@ class Runs:
         }
         graph = self.runtime.graph
         try:
+            budget.check(self.repo, run)
             data = {"round_no": 0, "observations": []}
             if mode == "join":
                 data = Command(resume={item["interrupt_id"]: True for item in payload["children"]})
             elif mode == "resume":
                 gate_id = payload["interrupt_id"]
-                data = Command(resume={gate_id: run.decisions[gate_id]})
+                binding = self.repo.get(Step, payload["step_id"]).approval
+                data = Command(
+                    resume={binding.graph_id if binding else gate_id: run.decisions[gate_id]}
+                )
             elif mode == "recover":
                 saved = await graph.aget_state(config)
                 if saved.interrupts:
                     pending = saved.interrupts[0]
-                    if pending.id not in run.decisions:
-                        self._pause(run, saved.interrupts)
+                    binding = self.repo.get(Step, pending.value["step_id"]).approval
+                    decision_id = binding.interrupt_id if binding else pending.id
+                    if decision_id not in run.decisions:
+                        await self._pause(run, saved.interrupts)
                         return
-                    data = Command(resume={pending.id: run.decisions[pending.id]})
+                    data = Command(resume={pending.id: run.decisions[decision_id]})
                 elif saved.created_at:
                     data = None
                     if not saved.next and saved.values.get("answer"):
+                        budget.check(self.repo, run)
                         self.lifecycle.finish(run.id, R.SUCCEEDED, output=saved.values["answer"])
                         return
 
             result = await graph.ainvoke(data, config, context=ctx, durability="sync")
             if pending := result.get("__interrupt__"):
-                self._pause(run, pending)
+                await self._pause(run, pending)
             elif result.get("answer"):
+                budget.check(self.repo, run)
                 self.lifecycle.finish(run.id, R.SUCCEEDED, output=result["answer"])
             else:
                 raise RuntimeError("Graph ended without a final answer")
+        except budget.BudgetExceeded as exc:
+            with self.lifecycle.atomic():
+                self.lifecycle.emit("budget.exceeded", task, run, reason=str(exc))
+                self.lifecycle.finish(run.id, R.FAILED, error=f"BudgetExceeded: {exc}")
         except UncertainWrite as exc:
             self._uncertain(run, self.repo.get(Step, exc.args[0]))
         except Exception as exc:  # noqa: BLE001 -- graph/plugin failures end this Run

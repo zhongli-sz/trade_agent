@@ -35,11 +35,21 @@ class Observability:
 
     def trace(self, run_id: str) -> Trace:
         def visit(run: Run) -> Trace:
+            recorded = {
+                k
+                for (k,) in self.repo.db.execute(
+                    "SELECT attempt_id FROM model_calls WHERE run_id=? AND request IS NOT NULL",
+                    (run.id,),
+                )
+            }
             steps = []
             for step in self.repo.list(Step, run.id):
                 span = StepSpan.model_validate(step)
                 span.attempts = [
-                    AttemptSpan.model_validate(a) for a in self.repo.list(Attempt, step.id)
+                    AttemptSpan.model_validate(a).model_copy(
+                        update={"has_recording": a.id in recorded}
+                    )
+                    for a in self.repo.list(Attempt, step.id)
                 ]
                 steps.append(span)
             return Trace(
@@ -62,6 +72,7 @@ class Observability:
         params = []
         filters = [
             "json_extract(s.body,'$.type')='model_call'",
+            "coalesce(json_extract(a.body,'$.provider_started'),1)=1",
             "json_extract(r.body,'$.config_snapshot.agent.spec.model') IS NOT NULL",
         ]
         if run_id is not None:
@@ -161,6 +172,7 @@ class Observability:
             FROM runs r JOIN tasks t ON r.parent=t.id
             LEFT JOIN steps s ON s.parent=r.id AND json_extract(s.body,'$.type')='model_call'
             LEFT JOIN attempts a ON a.parent=s.id
+                AND coalesce(json_extract(a.body,'$.provider_started'),1)=1
             WHERE coalesce(json_extract(r.body,'$.workspace_id'),?)=?
             AND unixepoch(json_extract(r.body,'$.created_at'))>=?
             GROUP BY r.id""",

@@ -4,6 +4,7 @@ from typing import Annotated, Self
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from qtrade_agent.domain.models import Acceptance
 from qtrade_agent.governance.policy import Permissions
 from qtrade_agent.models.base import ModelSpec
 
@@ -34,6 +35,7 @@ class AgentSpec(BaseModel):
     tools: tuple[Annotated[str, Field(pattern=r"^[a-zA-Z0-9_-]{1,64}$")], ...] = ()
     skills: tuple[Annotated[str, Field(pattern=r"^[a-zA-Z0-9_-]{1,64}$")], ...] = ()
     subagents: tuple[Annotated[str, Field(min_length=1)], ...] = ()
+    acceptance: Acceptance | None = None
     permissions: Permissions = Field(default_factory=Permissions)
     context: ContextSpec = Field(default_factory=ContextSpec)
 

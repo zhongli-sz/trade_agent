@@ -201,6 +201,18 @@ async def test_custom_model_inflight_release_pinning_and_bad_output(tmp_path):
         assert spec["boundaries"] in seen[0].messages[0]["content"]
         assert "高出 100.00" in seen[0].messages[1]["content"]
         assert "检查最新" in seen[1].messages[0]["content"]
+        # The actual post-template provider input is operator-only, not in the invocation.
+        base = "runs/" + previous["run_id"]
+        trace = (await c.get(base + "/trace")).json()
+        (attempt,) = trace["steps"][-1]["attempts"]
+        assert attempt["has_recording"]
+        url = base + "/attempts/" + attempt["id"] + "/input"
+        assert (await c.get(url, headers=auth(key))).status_code == 401
+        saved = await c.get(url)
+        assert saved.headers["cache-control"] == "no-store"
+        assert saved.json()["request"]["messages"] == seen[0].messages
+        assert saved.json()["request"]["response_schema"] == seen[0].response_schema
+        assert saved.json()["request"]["tools"] == seen[0].tools
         broken = await invoke()
         assert broken.status_code == 502 and "private" not in broken.text
         assert broken.json()["status"] == "failed" and broken.json()["result"] is None
@@ -929,3 +941,70 @@ async def test_rag_scoped_to_linked_corpus_and_okf_priority(tmp_path):
         kb.publish(Publication(title="冲突", body="## 住宿报销\n冲突", mode="okf"), ids[0], 1)
         with pytest.raises(ValueError, match="多个"):
             kb.lookup(free, {"问题": "住宿报销"})
+
+
+async def test_employee_keys_survive_release_and_restart_and_isolate_clients(tmp_path):
+    spec = SAMPLES[0]["draft"]
+    fields = data(spec)
+    headers = {"Idempotency-Key": "sample-123"}
+    async with service(tmp_path) as c:
+        path = ROOT + "/" + (await c.post(ROOT, json=spec)).json()["id"]
+        await c.post(path + "/publish", json={"revision": 1})
+        clients = [
+            {
+                **headers,
+                **auth((await c.post(path + "/systems", json={"system": system})).json()["token"]),
+            }
+            for system in ("A", "B")
+        ]
+        first, duplicate = await asyncio.gather(
+            *(c.post(path + "/invoke", headers=clients[0], json=fields) for _ in range(2))
+        )
+        original = first.raise_for_status().json()
+        assert duplicate.raise_for_status().json() == original
+        assert len((await c.get(path + "/calls")).json()) == 1
+        assert (await c.post(path + "/invoke", headers=clients[0], json={})).status_code == 409
+        other = (await c.post(path + "/invoke", headers=clients[1], json=fields)).json()
+        assert original["run_id"] != other["run_id"]
+        for endpoint, extra in [
+            ("/test", {"version": 1, "system": "A"}),
+            ("/debug", {"revision": 1}),
+        ]:
+            body = {"input": fields, **extra}
+            a, b = [
+                (await c.post(path + endpoint, headers=headers, json=body))
+                .raise_for_status()
+                .json()
+                for _ in range(2)
+            ]
+            assert a == b and a["run_id"] != original["run_id"]
+        await c.put(path + "/draft", json={"revision": 1, "draft": {**spec, "name": "新岗位"}})
+        await c.post(path + "/publish", json={"revision": 2})
+    async with service(tmp_path) as c:
+        replay = await c.post(
+            path + "/invoke", headers=clients[0], json=dict(reversed(list(fields.items())))
+        )
+        assert replay.raise_for_status().json() == original
+        assert len((await c.get(path + "/calls")).json()) == 4
+        await c.post(path + "/systems/revoke", json={"system": "A"})
+        assert (await c.post(path + "/invoke", headers=clients[0], json=fields)).status_code == 403
+
+
+async def test_employee_rejects_empty_delivery_and_reuses_failed_run(tmp_path, monkeypatch):
+    async def incomplete(self, request):
+        return ModelResponse(decision=Decision(answer="{}"))
+
+    monkeypatch.setattr("qtrade_agent.employees.agent.EmployeeProvider.generate", incomplete)
+    spec = SAMPLES[0]["draft"]
+    async with service(tmp_path) as c:
+        path = ROOT + "/" + (await c.post(ROOT, json=spec)).json()["id"]
+        await c.post(path + "/publish", json={"revision": 1})
+        client = (await c.post(path + "/systems", json={"system": "A"})).json()
+        headers = {**auth(client["token"]), "Idempotency-Key": "bad-delivery"}
+        a, b = [await c.post(path + "/invoke", headers=headers, json=data(spec)) for _ in range(2)]
+        assert a.status_code == b.status_code == 502
+        assert a.json() == b.json()
+        assert a.json()["result"] is None and a.json()["error"] == "Employee execution failed"
+        run = (await c.get("runs/" + a.json()["run_id"])).json()
+        assert run["status"] == "failed"
+        assert "field:" + spec["outputs"][0]["name"] in run["acceptance_failures"]

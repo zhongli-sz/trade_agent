@@ -82,3 +82,41 @@ async def test_process_death(tmp_path, kind):
             assert attempts[1].reason == AttemptReason.RECOVER
         else:
             assert len(attempts) == 1
+
+
+async def test_completed_checkpoint_still_requires_acceptance(tmp_path):
+    # Stop after the graph committed an answer but before the lifecycle committed success.
+    script = """
+import asyncio, os, sys
+from qtrade_agent import Acceptance, Agent, AgentRuntime, Decision
+
+async def answer(question, obs):
+    return Decision(answer="already sent")
+
+async def main():
+    async with AgentRuntime.open(sys.argv[1], {"agent": Agent(answer, {})}) as rt:
+        task = await rt.tasks.create("agent", "send", idempotency_key="m1",
+            acceptance=Acceptance(required_receipts={"send": {"sent": True}}))
+        rt.lifecycle.finish = lambda *a, **kw: os._exit(42)
+        run = await rt.runs.start(task.id, idempotency_key="m1")
+        await rt.runs.wait(run.id)
+
+asyncio.run(main())
+"""
+    child = await asyncio.to_thread(
+        subprocess.run, [sys.executable, "-c", script, str(tmp_path)], timeout=15, check=False
+    )
+    assert child.returncode == 42
+
+    async def unexpected(question, obs):
+        pytest.fail("must reuse the saved decision")
+
+    async with AgentRuntime.open(tmp_path, {"agent": Agent(unexpected, {})}) as rt:
+        (task,) = await rt.tasks.list()
+        run = await rt.runs.start(task.id, idempotency_key="m1")
+        assert run.id == task.latest_run_id
+        await rt.runs.recover(run.id)
+        failed = await rt.runs.wait(run.id)
+        assert failed.status == RunStatus.FAILED
+        assert failed.acceptance_failures == ("receipt:send",)
+        assert len(await rt.runs.list(task.id)) == 1

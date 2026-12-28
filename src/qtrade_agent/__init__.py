@@ -4,11 +4,13 @@ from qtrade_agent.artifacts.manager import ArtifactDraft
 from qtrade_agent.context.builder import ContextOverflow, build_context
 from qtrade_agent.domain.models import (
     DEFAULT_WORKSPACE,
+    Acceptance,
     AgentEvent,
     Artifact,
     Attempt,
     AttemptReason,
     AttemptStatus,
+    Budget,
     MemoryItem,
     Message,
     Run,
@@ -55,6 +57,7 @@ from qtrade_agent.tools.registry import ToolRegistry
 
 __all__ = [
     "DEFAULT_WORKSPACE",
+    "Acceptance",
     "Action",
     "Agent",
     "AgentEvent",
@@ -66,6 +69,7 @@ __all__ = [
     "Attempt",
     "AttemptReason",
     "AttemptStatus",
+    "Budget",
     "CodexCLIProvider",
     "ContextOverflow",
     "ContextSpec",

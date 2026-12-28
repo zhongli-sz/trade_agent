@@ -1,15 +1,20 @@
 from contextlib import contextmanager
+from datetime import timedelta
 
 from qtrade_agent.artifacts.manager import ArtifactDraft, persist
 from qtrade_agent.domain.models import (
+    Acceptance,
+    ApprovalBinding,
     Artifact,
     Attempt,
     AttemptReason,
+    Budget,
     Run,
     Step,
     StepType,
     Task,
     TokenUsage,
+    ToolFixture,
     WaitingReason,
     new_id,
     now,
@@ -18,9 +23,11 @@ from qtrade_agent.domain.models import AttemptStatus as A
 from qtrade_agent.domain.models import RunStatus as R
 from qtrade_agent.domain.models import StepStatus as S
 from qtrade_agent.domain.models import TaskStatus as T
+from qtrade_agent.kernel.acceptance import check_result
 from qtrade_agent.kernel.events import EventBus
 from qtrade_agent.kernel.lifecycle.transitions import LifecycleError, transition
 from qtrade_agent.memory.manager import recall
+from qtrade_agent.persistence.requests import RequestKey
 from qtrade_agent.persistence.sqlite import Repository
 from qtrade_agent.session.manager import ensure_session, scope
 
@@ -32,6 +39,10 @@ class Lifecycle:
 
     @contextmanager
     def atomic(self):
+        # An employee submission groups task, queued run, request key and event.
+        if self.repo.db.in_transaction:
+            yield
+            return
         with self.repo.transaction():
             yield
         self.events.notify()
@@ -66,15 +77,36 @@ class Lifecycle:
         workspace_id: str | None = None,
         input_artifact_ids: tuple[str, ...] = (),
         parent_step: Step | None = None,
+        idempotency_key: str | None = None,
+        acceptance: Acceptance | None = None,
+        budget: Budget | None = None,
+        read_fixtures: tuple[ToolFixture, ...] | None = None,
         evaluation_id: str | None = None,
         case_id: str | None = None,
     ) -> Task:
         with self.atomic():
             workspace_id = ensure_session(self.repo, workspace_id, session_id)
+            request = RequestKey.make(
+                idempotency_key,
+                ("task", workspace_id),
+                [
+                    agent,
+                    input,
+                    session_id,
+                    input_artifact_ids,
+                    acceptance.model_dump() if acceptance else None,
+                    *([budget.model_dump(mode="json")] if budget else []),
+                ],
+            )
+            if request and (saved := request.lookup(self.repo, Task)):
+                return saved
             if parent_step:
                 parent = self.repo.get(Task, self.repo.get(Run, parent_step.run_id).task_id)
                 evaluation_id, case_id = parent.evaluation_id, parent.case_id
             task = Task(
+                acceptance=acceptance,
+                budget=budget,
+                read_fixtures=read_fixtures,
                 evaluation_id=evaluation_id,
                 case_id=case_id,
                 parent_run_id=parent_step.run_id if parent_step else None,
@@ -89,6 +121,8 @@ class Lifecycle:
                 if self.repo.get(Artifact, key).workspace_id != workspace_id:
                     raise PermissionError("Artifact belongs to a different workspace")
             self.repo.save(task)
+            if request:
+                request.bind(self.repo, task)
             self.emit("task.created", task)
         return task
 
@@ -100,6 +134,9 @@ class Lifecycle:
         rerun: bool,
         history_turns: int = 0,
         memory_items: int = 0,
+        request: RequestKey | None = None,
+        budget: Budget | None = None,
+        acceptance: Acceptance | None = None,
     ) -> Run:
         with self.atomic():
             task = self.repo.get(Task, task_id)
@@ -107,7 +144,14 @@ class Lifecycle:
             if rerun != bool(task.latest_run_id):
                 raise LifecycleError("Use start for the first run and rerun for subsequent runs")
             parent = self.repo.get(Run, task.parent_run_id) if task.parent_run_id else None
+            limits = parent.budget if parent else Budget.combine(budget, task.budget)
+            deadline = parent.deadline_at if parent else None
+            if not parent and limits and limits.max_seconds:
+                deadline = now() + timedelta(seconds=limits.max_seconds)
             run = Run(
+                budget=limits,
+                deadline_at=deadline,
+                acceptance=tuple(c for c in (acceptance, task.acceptance) if c),
                 task_id=task.id,
                 parent_run_id=task.parent_run_id,
                 parent_step_id=task.parent_step_id,
@@ -131,6 +175,8 @@ class Lifecycle:
             task = transition(task, T.ACTIVE, latest_run_id=run.id)
             self.repo.save(task)
             self.repo.save(run)
+            if request:
+                request.bind(self.repo, run)
             self.emit("task.started", task, run)
             self.emit("run.queued", task, run, run_no=run.run_no)
             if parent:
@@ -200,6 +246,35 @@ class Lifecycle:
             )
         return run
 
+    def issue_approval(
+        self, run: Run, step: Step, binding: ApprovalBinding, reason: str | None = None
+    ):
+        payload = {
+            "step_id": step.id,
+            "actions": step.input,
+            "interrupt_id": binding.interrupt_id,
+            "expires_at": binding.expires_at.isoformat(),
+            "resource_versions": list(binding.resource_versions),
+        }
+        with self.atomic():
+            if self.repo.get(Run, run.id) != run:
+                raise LifecycleError("Pending approval changed")
+            self.repo.save(step.model_copy(update={"approval": binding}))
+            if reason is None:
+                self.pause(run.id, WaitingReason.APPROVAL, payload)
+            else:
+                payload["renewed_reason"] = reason
+                updated = run.model_copy(update={"waiting_payload": payload})
+                self.repo.save(updated)
+                self.emit(
+                    "approval.renewed",
+                    self.repo.get(Task, run.task_id),
+                    updated,
+                    step,
+                    previous_id=run.waiting_payload["interrupt_id"],
+                    **{k: v for k, v in payload.items() if k != "step_id"},
+                )
+
     def cancelling(self, run_id: str):
         with self.atomic():
             previous = self.repo.get(Run, run_id)
@@ -212,8 +287,27 @@ class Lifecycle:
 
     def finish(self, run_id: str, status: R, *, output=None, error=None) -> Run:
         with self.atomic():
+            run = self.repo.get(Run, run_id)
+            failures = ()
+            if status == R.SUCCEEDED and run.acceptance:
+                failures = check_result(self.repo, run, output)
+                self.emit(
+                    "acceptance.failed" if failures else "acceptance.passed",
+                    self.repo.get(Task, run.task_id),
+                    run,
+                    failures=list(failures),
+                )
+                if failures:
+                    status = R.FAILED
+                    error = "Acceptance failed: " + ", ".join(failures)
+                    output = None
             run = transition(
-                self.repo.get(Run, run_id), status, finished_at=now(), output=output, error=error
+                run,
+                status,
+                finished_at=now(),
+                output=output,
+                error=error,
+                acceptance_failures=failures,
             )
             task = transition(self.repo.get(Task, run.task_id), T(status.value))
             for step in self.repo.list(Step, run_id):
@@ -304,6 +398,7 @@ class Lifecycle:
                 else:
                     reason = AttemptReason.RECOVER
             attempt = Attempt(
+                provider_started=False if step.type == StepType.MODEL_CALL else None,
                 step_id=step.id,
                 attempt_no=len(previous) + 1,
                 reason=reason,

@@ -59,7 +59,7 @@ flowchart TD
 ## 数字员工怎样复用执行图
 
 1. [工作台路由](../src/qtrade_agent/service/employees.py)将草稿调试、接入测试和外部调用交给 [Employees.execute](../src/qtrade_agent/employees/manager.py)。调试核对当前 `revision`，接入测试核对当前发布的 `version` 和系统名，外部调用从密钥确定系统身份。
-2. [岗位装配](../src/qtrade_agent/employees/agent.py)把快照编译为 `ModelAgent`。内部注册名形如 `employee.<id>.draft-3` 或 `employee.<id>.v2`。这些角色不出现在普通 HTTP 入口列表里。每次调用都会新建 Task 和 Run，`employee.invoked` 事件记录岗位、修订号、发布版本、来源和模式。
+2. [岗位装配](../src/qtrade_agent/employees/agent.py)把快照编译为 `ModelAgent`。内部注册名形如 `employee.<id>.draft-3` 或 `employee.<id>.v2`。这些角色不出现在普通 HTTP 入口列表里。新请求会创建 Task 和 Run，带同一幂等键的重试复用原执行，`employee.invoked` 事件记录岗位、修订号、发布版本、来源和模式。
 3. 规则岗位的决策，以及预先安排内置能力、知识检索或加载 Skill 的首轮决策，标记为 `local_decision`。这些步骤仍有 Attempt，跳过 `model.completed`。后续工具和模型步骤沿用同一张图。
 4. 岗位快照保存授权的文档 ID。[检索工具](../src/qtrade_agent/employees/knowledge.py)执行时读取文档最新版。因此比较两次调用时，既要看岗位 `version`，也要看 `citations` 中每份制度的版本。参见[员工手册示例](digital-employees.md#维护员工手册和其他制度)。
 

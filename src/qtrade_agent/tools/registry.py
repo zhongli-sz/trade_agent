@@ -25,6 +25,7 @@ class Tool:
     source: str = "local"
     # Store the JSON schema as immutable data for remote tools.
     schema_json: str | None = None
+    resource_version: Callable[[dict[str, JsonValue]], Awaitable[str]] | None = None
 
     def __post_init__(self):
         if self.schema_json is not None:
@@ -37,7 +38,7 @@ class Tool:
 
     @property
     def gated(self) -> bool:
-        return self.write or self.requires_approval
+        return self.write or self.requires_approval or self.resource_version is not None
 
     def parameters(self) -> dict:
         if self.schema_json is not None:

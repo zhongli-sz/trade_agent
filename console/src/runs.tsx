@@ -48,6 +48,7 @@ import {
   Status,
   statuses,
 } from "./ui";
+import { Diagnostics } from "./Diagnostics";
 import { ActivityTable } from "./overview";
 
 export function Tasks() {
@@ -307,7 +308,25 @@ export function ApprovalCard({ item }: { item: Run }) {
       </div>
       {item.waiting_reason === "approval" ? (
         <>
+          {gate.renewed_reason && (
+            <p role="alert" className="my-2">
+              {gate.renewed_reason === "expired"
+                ? "原审批已过期"
+                : "资源版本已变化"}
+              ，请重新核对操作后审批。
+            </p>
+          )}
+          {gate.expires_at && (
+            <p className="tiny my-2">审批有效期至 {date(gate.expires_at)}</p>
+          )}
           <Code data={gate.actions} />
+          {gate.resource_versions?.map((version, index) =>
+            version ? (
+              <p className="tiny break-all" key={index}>
+                操作 {index + 1} · 资源版本 {version}
+              </p>
+            ) : null,
+          )}
           <div className="actions">
             <Button
               variant="danger"
@@ -817,7 +836,7 @@ export function Detail({ id }: { id: string }) {
           />
         ))}
       <div className="tabs">
-        {["执行树", "实时事件", "用量与成本"].map((t) => (
+        {["执行树", "实时事件", "用量与成本", "调试与回放"].map((t) => (
           <button
             className={t === tab ? "selected" : ""}
             key={t}
@@ -839,6 +858,13 @@ export function Detail({ id }: { id: string }) {
         <section className="panel">
           <Stream id={id} status={r.status} />
         </section>
+      ) : tab === "调试与回放" ? (
+        <Diagnostics
+          key={id}
+          run={r}
+          trace={trace.data}
+          evaluation={task?.evaluation_id}
+        />
       ) : (
         <Usage id={id} />
       )}

@@ -7,8 +7,9 @@ import secrets
 from hashlib import sha256
 from typing import TYPE_CHECKING
 
-from qtrade_agent.domain.models import RunStatus, new_id
+from qtrade_agent.domain.models import Acceptance, Run, RunStatus, Task, new_id
 from qtrade_agent.employees.agent import Models, compile_employee, encode
+from qtrade_agent.employees.capabilities import CATALOG
 from qtrade_agent.employees.knowledge import SEARCH, Knowledge
 from qtrade_agent.employees.library import EmployeeLibrary
 from qtrade_agent.employees.models import (
@@ -21,6 +22,7 @@ from qtrade_agent.employees.models import (
 )
 from qtrade_agent.employees.prompt import evaluate
 from qtrade_agent.kernel.lifecycle.transitions import LifecycleError
+from qtrade_agent.persistence.requests import RequestKey
 
 if TYPE_CHECKING:
     from qtrade_agent.kernel.runtime import AgentRuntime
@@ -280,42 +282,73 @@ class Employees:
         revision: int | None = None,
         source: str | None = None,
         version: int | None = None,
+        idempotency_key: str | None = None,
     ) -> Delivery:
-        e = self.get(key, revision)
+        e = self.get(key)
         mode = "debug" if source is None else "test" if version is not None else "invoke"
-        if source is None:
-            if revision is None:
-                raise InvalidEmployee("调试需要草稿修订号")
-            profile = e.draft
-            profile.check()
-            profile.check_input(data)
-            with self.rt.lifecycle.atomic():
-                role = self._snapshot(e, None)
-            version = None
+        if source is not None and (not e.release or source not in e.release.systems):
+            raise PermissionError
+        request = RequestKey.make(
+            idempotency_key,
+            ("employee", key, source, mode),
+            [revision, version, data, None],
+        )
+        run = request.lookup(self.rt.repo, Run) if request else None
+        if run:
+            task = self.rt.repo.get(Task, run.task_id)
+            row = self.db.execute(
+                "SELECT profile,revision,version FROM employee_snapshots WHERE role=?",
+                (task.agent,),
+            ).fetchone()
+            profile = Profile.model_validate_json(row[0])
+            revision, version = row[1:]
+            data = json.loads(task.input)
+            if not run.finished_at and run.id not in self.rt.runs.drivers:
+                raise LifecycleError(f"Original run requires recovery: {run.id}")
         else:
-            if not e.release or source not in e.release.systems:
-                raise PermissionError
-            if version is not None and e.release.version != version:
-                raise LifecycleError("发布版本已变化，请刷新")
-            version = e.release.version
-            profile = e.release.profile
-            profile.check_input(data)
-            role = f"employee.{key}.v{version}"
-        revision = self.bind(role)
-        task = await self.rt.tasks.create(role, encode(data))
-        run = await self.rt.runs.start(task.id)
-        with self.rt.lifecycle.atomic():
-            self.rt.lifecycle.emit(
-                "employee.invoked",
-                task,
-                run,
-                employee_id=key,
-                mode=mode,
-                model=profile.model,
-                source=source,
-                version=version,
-                revision=revision,
+            if source is None:
+                if revision is None:
+                    raise InvalidEmployee("调试需要草稿修订号")
+                self.get(key, revision)
+                profile = e.draft
+                profile.check()
+                profile.check_input(data)
+                with self.rt.lifecycle.atomic():
+                    role = self._snapshot(e, None)
+                version = None
+            else:
+                if version is not None and e.release.version != version:
+                    raise LifecycleError("发布版本已变化，请刷新")
+                version = e.release.version
+                profile = e.release.profile
+                profile.check_input(data)
+                role = f"employee.{key}.v{version}"
+            revision = self.bind(role)
+            required = [CATALOG[k].key for k in profile.skills]
+            if profile.knowledge:
+                required.append(SEARCH)
+            if profile.agent_skills:
+                required.append("load_skill")
+            criteria = Acceptance(
+                required_fields=tuple(f.name.strip() for f in profile.for_input(data).outputs),
+                required_tools=tuple(required),
             )
+            # Commit the identity and all submission records before scheduling the driver.
+            with self.rt.lifecycle.atomic():
+                task = self.rt.lifecycle.create(role, encode(data), acceptance=criteria)
+                run = self.rt.runs.queue(task.id, rerun=False, request=request)
+                self.rt.lifecycle.emit(
+                    "employee.invoked",
+                    task,
+                    run,
+                    employee_id=key,
+                    mode=mode,
+                    model=profile.model,
+                    source=source,
+                    version=version,
+                    revision=revision,
+                )
+            self.rt.runs._launch(run, "start")
         run = await self.rt.runs.wait(run.id)
         if not run.finished_at:
             run = await self.rt.runs.cancel(run.id)

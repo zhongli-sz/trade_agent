@@ -62,6 +62,13 @@ class Repository:
                 id TEXT PRIMARY KEY, parent TEXT, ordinal INTEGER, body TEXT NOT NULL,
                 UNIQUE(parent, ordinal))""")
         self.db.executescript("""
+            CREATE TABLE IF NOT EXISTS model_calls(
+                attempt_id TEXT PRIMARY KEY, root_id TEXT NOT NULL, run_id TEXT NOT NULL,
+                request TEXT, response TEXT, tokens INTEGER NOT NULL, cost TEXT,
+                confirmed INTEGER NOT NULL DEFAULT 0);
+            CREATE INDEX IF NOT EXISTS calls_root ON model_calls(root_id);
+            CREATE TABLE IF NOT EXISTS requests(
+                identity TEXT PRIMARY KEY, fingerprint TEXT NOT NULL, target TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS paused_http_agents(name TEXT PRIMARY KEY);
             CREATE TABLE IF NOT EXISTS artifact_contents(
                 artifact_id TEXT PRIMARY KEY, content BLOB NOT NULL);

@@ -412,3 +412,120 @@ async def test_evaluation_endpoints(tmp_path):
         assert history[0]["summary"] == report["summary"]
         assert "results" not in history[0]["evaluation"]
         assert (await c.get(path + "?baseline_id=missing")).status_code == 404
+
+
+async def test_keyed_submission_and_acceptance_http(tmp_path):
+    agents = {"echo": Agent(echo, {})}
+    headers = {"Idempotency-Key": "bill-001"}
+    body = {"agent": "echo", "input": "done", "acceptance": {"required_tools": ["send"]}}
+    async with service(tmp_path, agents) as c:
+        for key in ("", " ", "a" * 201):
+            assert (
+                await c.post("tasks", json=body, headers={"Idempotency-Key": key})
+            ).status_code == 422
+        assert (await c.post("tasks", json={**body, "acceptance": {}})).status_code == 422
+        task = (await c.post("tasks", json=body, headers=headers)).raise_for_status().json()
+        path = "tasks/" + task["id"]
+        first, second = await asyncio.gather(
+            *(c.post(path + "/runs", headers=headers) for _ in range(2))
+        )
+        run = first.raise_for_status().json()
+        assert second.raise_for_status().json()["id"] == run["id"]
+        failed = await until(c, "runs/" + run["id"], "failed")
+        assert failed["acceptance_failures"] == ["tool:send"]
+        assert failed["output"] is None
+        assert "bill-001" not in str((await c.get("tasks")).json())
+    async with service(tmp_path, agents) as c:
+        replay = (await c.post("tasks", json=body, headers=headers)).json()
+        assert replay["latest_run_id"] == run["id"]
+        for change in ({"input": "other"}, {"acceptance": None}):
+            assert (
+                await c.post("tasks", json={**body, **change}, headers=headers)
+            ).status_code == 409
+        repeated = (await c.post(path + "/rerun", headers=headers)).json()
+        assert repeated["source_run_id"] == run["id"]
+        assert (await c.post(path + "/rerun", headers=headers)).json()["id"] == repeated["id"]
+        assert (await c.post(path + "/runs", headers=headers)).json()["id"] == run["id"]
+        assert len((await c.get("runs")).json()) == 2
+        assert len((await c.get("tasks")).json()) == 1
+
+
+async def test_approval_http_renewal_and_duplicate(tmp_path):
+    version = "a"
+    calls = []
+
+    async def revision(args):
+        return version
+
+    async def action(args, key):
+        calls.append(key)
+        return {"sent": True}
+
+    async def decide(question, obs):
+        return Decision(answer="ok") if obs else Decision(actions=[Action(tool="send")])
+
+    agents = {"lead": Agent(decide, {"send": Tool(action, write=True, resource_version=revision)})}
+    async with service(tmp_path, agents) as c:
+        path = await start(c)
+        old = (await until(c, path, "waiting"))["waiting_payload"]
+        assert old["resource_versions"] == ["a"] and old["expires_at"]
+        version = "b"
+        body = {"interrupt_id": old["interrupt_id"], "approved": True}
+        assert (await c.post(path + "/resume", json=body)).status_code == 409
+        fresh = (await c.get(path)).json()["waiting_payload"]
+        assert fresh["resource_versions"] == ["b"]
+        assert fresh["renewed_reason"] == "resource_changed"
+        assert fresh["interrupt_id"] != old["interrupt_id"]
+        assert (await c.post(path + "/resume", json=body)).status_code == 409
+        assert not calls
+    async with service(tmp_path, agents) as c:
+        body["interrupt_id"] = fresh["interrupt_id"]
+        assert (await c.post(path + "/resume", json=body)).status_code == 202
+        await until(c, path, "succeeded")
+        assert (await c.post(path + "/resume", json=body)).status_code == 202
+        assert len(calls) == 1
+
+
+async def test_budget_replay_and_case_http(tmp_path):
+    class Provider:
+        async def generate(self, request):
+            return ModelResponse(
+                decision=Decision(answer="done"), usage=TokenUsage(input_tokens=2, output_tokens=3)
+            )
+
+    spec = AgentSpec(
+        name="lead",
+        instructions="some instructions",
+        version="1",
+        model={"provider": "stub", "name": "x"},
+    )
+    role = build_agent(spec, providers={"stub": Provider()})
+    async with service(tmp_path, {"lead": role}) as c:
+        path = await start(c)
+        await until(c, path, "succeeded")
+        assert (await c.get(path + "/budget")).json()["tokens"] == 5
+        trace = (await c.get(path + "/trace")).json()
+        step = trace["steps"][0]
+        attempt = step["attempts"][0]
+        url = path + "/attempts/" + attempt["id"] + "/input"
+        assert (await c.get(url)).json()["request"]["messages"][0]["content"] == "some instructions"
+        assert (await c.get(url, headers={"Authorization": "Bearer bad"})).status_code == 401
+        assert (await c.post(path + "/replay", params={"from_step_id": "bogus"})).status_code == 404
+        replay = await c.post(path + "/replay", params={"from_step_id": step["id"]})
+        assert replay.headers["cache-control"] == "no-store" and replay.json()["output"] == "done"
+        assert (
+            await c.post(path + "/eval-case", json={"expect": {"exact": "ok"}})
+        ).status_code == 409
+        task = await c.post(
+            "tasks",
+            json={"agent": "lead", "input": "test@example.com", "budget": {"max_tokens": 1}},
+        )
+        run = (await c.post("tasks/" + task.json()["id"] + "/runs")).json()
+        failed = "runs/" + run["id"]
+        await until(c, failed, "failed")
+        assert (await c.get(failed + "/budget")).json()["limits"]["max_tokens"] == 1
+        assert (await c.post(failed + "/eval-case", json={})).status_code == 422
+        case = await c.post(failed + "/eval-case", json={"expect": {"contains": ["done"]}})
+        assert case.json()["input"] == "[REDACTED]" and case.json()["read_fixtures"] == []
+        dataset = await c.post("datasets", json={"name": "fix", "cases": [case.json()]})
+        assert dataset.status_code == 201

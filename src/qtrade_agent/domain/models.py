@@ -1,11 +1,12 @@
 """Application identities and persisted lifecycle records. No engine imports."""
 
 from datetime import UTC, datetime
+from decimal import Decimal
 from enum import StrEnum
-from typing import Literal
+from typing import Annotated, Literal
 from uuid import uuid4
 
-from pydantic import BaseModel, ConfigDict, Field, JsonValue
+from pydantic import BaseModel, ConfigDict, Field, JsonValue, model_validator
 
 
 def new_id() -> str:
@@ -152,7 +153,57 @@ class Artifact(Record):
         }
 
 
+Criterion = Annotated[str, Field(min_length=1, max_length=255, pattern=r"\S")]
+
+
+class Acceptance(BaseModel):
+    """Deterministic checks against one run's output and persisted evidence."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid", allow_inf_nan=False)
+    required_fields: tuple[Criterion, ...] = ()
+    required_tools: tuple[Criterion, ...] = ()
+    required_artifacts: tuple[Criterion, ...] = ()
+    required_receipts: dict[Criterion, dict[Criterion, str | bool | int]] = Field(
+        default_factory=dict
+    )
+    require_children: bool = False
+
+    @model_validator(mode="after")
+    def nonempty(self):
+        if not any(self.model_dump().values()) or not all(self.required_receipts.values()):
+            raise ValueError("Specify at least one check and non-empty receipt conditions")
+        return self
+
+
+class Budget(BaseModel):
+    """Cumulative limits on one root run and all of its descendants."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid", allow_inf_nan=False)
+    max_tokens: int | None = Field(default=None, ge=0, strict=True)
+    max_seconds: float | None = Field(default=None, gt=0, le=31536000)
+    max_cost_usd: Decimal | None = Field(default=None, ge=0)
+
+    @classmethod
+    def combine(cls, *limits):
+        values = {}
+        for field in cls.model_fields:
+            bounds = [getattr(b, field) for b in limits if b and getattr(b, field) is not None]
+            if bounds:
+                values[field] = min(bounds)
+        return cls(**values) if values else None
+
+
+class ToolFixture(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid", allow_inf_nan=False)
+    tool: Criterion
+    arguments: dict[str, JsonValue]
+    output: JsonValue
+
+
 class Task(Record):
+    budget: Budget | None = None
+    read_fixtures: tuple[ToolFixture, ...] | None = None
+    acceptance: Acceptance | None = None
     evaluation_id: str | None = None
     case_id: str | None = None
     parent_run_id: str | None = None
@@ -167,6 +218,10 @@ class Task(Record):
 
 
 class Run(Record):
+    budget: Budget | None = None
+    deadline_at: datetime | None = None
+    acceptance: tuple[Acceptance, ...] = ()
+    acceptance_failures: tuple[str, ...] = ()
     parent_run_id: str | None = None
     parent_step_id: str | None = None
     root_run_id: str | None = None
@@ -194,7 +249,16 @@ class Run(Record):
         return self.id
 
 
+class ApprovalBinding(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+    graph_id: str
+    interrupt_id: str
+    expires_at: datetime
+    resource_versions: tuple[str | None, ...]
+
+
 class Step(Record):
+    approval: ApprovalBinding | None = None
     run_id: str
     sequence: int
     name: str
@@ -208,6 +272,8 @@ class Step(Record):
 
 
 class Attempt(Record):
+    # None preserves the original counting semantics of historical records.
+    provider_started: bool | None = None
     step_id: str
     invocation_id: str
     attempt_no: int

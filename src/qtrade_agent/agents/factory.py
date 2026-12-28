@@ -48,6 +48,8 @@ class ModelAgent:
     def snapshot(self) -> dict:
         # Keep existing v0.2 snapshots comparable for roles without skills.
         spec = self.spec.model_dump(mode="json")
+        if not self.spec.acceptance:
+            spec.pop("acceptance")
         if not self.skills:
             spec.pop("skills")
         if not self.subagents:
@@ -60,7 +62,11 @@ class ModelAgent:
             "spec": spec,
             "definitions": self.definitions(),
             "policy": {
-                name: {"write": tool.write, "approval": tool.gated}
+                name: {
+                    "write": tool.write,
+                    **({"versioned": True} if tool.resource_version else {}),
+                    "approval": tool.gated,
+                }
                 for name, tool in self.tools.items()
             },
         }

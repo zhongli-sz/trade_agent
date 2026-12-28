@@ -2,13 +2,28 @@
 
 from collections.abc import Callable
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Response
 from pydantic import Field
 
 from qtrade_agent.domain.models import DEFAULT_WORKSPACE
-from qtrade_agent.evaluation.models import Dataset, DatasetSpec, Evaluation, Report, ReportInfo
+from qtrade_agent.evaluation.models import (
+    Dataset,
+    DatasetSpec,
+    EvalCase,
+    Evaluation,
+    Expectations,
+    Report,
+    ReportInfo,
+)
 from qtrade_agent.service.contracts import Command, Limit, NonBlank, Offset
 from qtrade_agent.service.resources import Runtime
+
+
+class TraceCase(Command):
+    expect: Expectations
+    case_id: NonBlank | None = None
+    input: NonBlank | None = None
+    tags: tuple[NonBlank, ...] = ()
 
 
 class StartEvaluation(Command):
@@ -20,6 +35,13 @@ class StartEvaluation(Command):
 
 def evaluation_router(check_entry: Callable) -> APIRouter:
     router = APIRouter(tags=["Evaluations"])
+
+    @router.post("/runs/{run_id}/eval-case")
+    async def regression(run_id: str, body: TraceCase, rt: Runtime, response: Response) -> EvalCase:
+        response.headers["Cache-Control"] = "no-store"
+        return rt.evaluations.from_trace(
+            run_id, expect=body.expect, case_id=body.case_id, input=body.input, tags=body.tags
+        )
 
     @router.post("/datasets", status_code=201)
     async def publish(

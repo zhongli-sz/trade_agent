@@ -10,7 +10,7 @@ from qtrade_agent.employees.capabilities import CATALOG
 from qtrade_agent.employees.knowledge import Publication
 from qtrade_agent.employees.knowledge import Revision as DocumentUpdate
 from qtrade_agent.employees.models import Delivery, Employee, Payload, Profile
-from qtrade_agent.service.contracts import Command, Limit, NonBlank
+from qtrade_agent.service.contracts import Command, IdempotencyKey, Limit, NonBlank
 from qtrade_agent.service.resources import Runtime
 
 from .documents import parse_document, parse_knowledge
@@ -144,8 +144,12 @@ async def remove(
 
 
 @studio.post("/{key}/debug")
-async def debug(key: str, body: Debug, rt: Runtime) -> Delivery:
-    return await rt.employees.execute(key, body.input, revision=body.revision)
+async def debug(
+    key: str, body: Debug, rt: Runtime, idempotency_key: IdempotencyKey = None
+) -> Delivery:
+    return await rt.employees.execute(
+        key, body.input, revision=body.revision, idempotency_key=idempotency_key
+    )
 
 
 @studio.post("/{key}/publish")
@@ -173,8 +177,12 @@ async def revoke(key: str, body: Client, rt: Runtime) -> Employee:
 
 
 @studio.post("/{key}/test")
-async def test_release(key: str, body: TestCall, rt: Runtime) -> Delivery:
-    return await rt.employees.execute(key, body.input, source=body.system, version=body.version)
+async def test_release(
+    key: str, body: TestCall, rt: Runtime, idempotency_key: IdempotencyKey = None
+) -> Delivery:
+    return await rt.employees.execute(
+        key, body.input, source=body.system, version=body.version, idempotency_key=idempotency_key
+    )
 
 
 @external.post("/{key}/invoke", responses={502: {"model": Delivery}})
@@ -184,11 +192,12 @@ async def invoke(
     rt: Runtime,
     response: Response,
     credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(bearer)],
+    idempotency_key: IdempotencyKey = None,
 ) -> Delivery:
     if not credentials:
         raise HTTPException(401, "Missing system token", headers={"WWW-Authenticate": "Bearer"})
     source = rt.employees.authenticate(key, credentials.credentials)
-    delivery = await rt.employees.execute(key, body, source=source)
+    delivery = await rt.employees.execute(key, body, source=source, idempotency_key=idempotency_key)
     response.headers["Cache-Control"] = "no-store"
     if delivery.error is not None:
         response.status_code = 502

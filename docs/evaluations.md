@@ -2,6 +2,35 @@
 
 评测集定义输入和断言。一轮评测绑定一个评测集版本和一个 Agent，按顺序为每条用例创建独立的 Task 和 Run。质量报告同时记录用例结果和整轮是否满足发布条件。评分采用确定性规则，无需额外的裁判模型。
 
+## 从失败运行生成回归用例
+
+在「运行详情 → 调试与回放」里，对失败的 Run 或断言没有通过的评测记录填写正确结果应包含的文本，生成草稿。核对业务输入、工具返回值和预期断言后再发布。可以在 JSON 编辑器中改用精确匹配、工具约束或耗时上限等其他断言。新版本保留来源 Run ID、角色与版本。
+
+```python
+from qtrade_agent import DatasetSpec, Expectations
+
+case = rt.evaluations.from_trace(
+    failed_run_id,
+    case_id="report-total",
+    expect=Expectations(contains=("合计 30",), required_tools=("quote",)),
+    tags=("report", "regression"),
+)
+# 审阅 case 时，特别检查输入和 read_fixtures 中是否仍有敏感业务信息。
+dataset = rt.evaluations.publish(
+    DatasetSpec(name="月报回归", cases=(case,)), workspace_id=workspace_id
+)
+baseline = await rt.evaluations.start(dataset.id, "old_agent")
+old_report = await rt.evaluations.wait(baseline.id)
+candidate = await rt.evaluations.start(dataset.id, "new_agent", baseline_id=baseline.id)
+report = await rt.evaluations.wait(candidate.id)
+```
+
+HTTP 入口为 `POST /v1/runs/{id}/eval-case`。发送 `{"expect":{"contains":["合计 30"]}}` 即可获取草稿，支持追加 `case_id`、`tags` 或用 `input` 替换原输入。草稿不自动发布。审阅后放入 `POST /v1/datasets` 的 `cases` 数组，在来源工作空间内发布。错误输出不会自动成为期望值。
+
+- 草稿保留本次 Run 已成功且免审批的只读工具记录。常见凭证、邮箱、手机号等按规则遮盖，无法保证识别所有姓名、业务编号、自由文本或文件内容。发布前需人工复核，必要时同步编辑参数与返回值。
+- 评测会执行候选 Agent，可能实际调用模型并计费。读取工具按名称、参数和相同请求的出现次序匹配 `read_fixtures`。缺失或参数不匹配即失败，不回退到真实工具。禁用写入、审批动作、委派及技能加载。原始会话、长期记忆和附件不会自动复制。需要额外读取结果时，在草稿中补充经审核的模拟记录。
+- 仅查看历史决策时使用隔离回放。若要验证修复，先在旧版本复现，再用同一评测集比较新版本。
+
 ## 在控制台定位一次回归
 
 从项目根目录执行 `uv sync --frozen`、`npm --prefix console ci` 和 `npm --prefix console run dev`。保持 `QTRADE_API_URL` 未设置，打开[评测中心](http://127.0.0.1:5173/#evaluations)。

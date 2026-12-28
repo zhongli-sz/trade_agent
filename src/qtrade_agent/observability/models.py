@@ -59,6 +59,7 @@ class Span(BaseModel):
 
 
 class AttemptSpan(Span):
+    has_recording: bool = False
     attempt_no: int
     invocation_id: str
     status: AttemptStatus

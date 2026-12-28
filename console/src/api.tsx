@@ -33,6 +33,7 @@ export type Span = {
   created_at: string;
 };
 export type Run = Span & {
+  workspace_id: string;
   task_id: string;
   run_no: number;
   output: string | null;
@@ -42,6 +43,9 @@ export type Run = Span & {
   waiting_reason: string | null;
   waiting_payload: {
     actions?: unknown[];
+    expires_at?: string;
+    resource_versions?: (string | null)[];
+    renewed_reason?: string;
     interrupt_id?: string;
     operation_id?: string;
   };
@@ -53,6 +57,7 @@ export type Step = Span & {
   sequence: number;
   depends_on: string[];
   attempts: (Span & {
+    has_recording: boolean;
     attempt_no: number;
     reason: string;
     lg_task_id: string;
@@ -112,6 +117,7 @@ export async function response(
   method = "GET",
   body?: unknown,
   signal?: AbortSignal,
+  requestKey?: string,
 ) {
   const r = await fetch("/v1/" + path, {
     method,
@@ -120,6 +126,7 @@ export async function response(
     redirect: "error",
     headers: {
       ...headers(),
+      ...(requestKey ? { "Idempotency-Key": requestKey } : {}),
       ...(body === undefined ? {} : { "Content-Type": "application/json" }),
     },
     body: body === undefined ? undefined : JSON.stringify(body),
@@ -155,8 +162,25 @@ export async function api<T>(
   body?: unknown,
   signal?: AbortSignal,
 ): Promise<T> {
-  const res = await response(path, method, body, signal);
-  return res.status === 204 ? (undefined as T) : await res.json();
+  // A transport retry belongs to the same submission. Explicit reruns get fresh keys.
+  const keyed =
+    method === "POST" &&
+    /^(tasks|tasks\/[^/]+\/(runs|rerun)|digital-employees\/[^/]+\/(debug|test))$/.test(
+      path,
+    );
+  const key = keyed
+    ? crypto.getRandomValues(new Uint32Array(4)).join("-")
+    : undefined;
+  async function send(): Promise<T> {
+    const res = await response(path, method, body, signal, key);
+    return res.status === 204 ? (undefined as T) : await res.json();
+  }
+  try {
+    return await send();
+  } catch (error) {
+    if (!key || signal?.aborted || !(error instanceof TypeError)) throw error;
+    return send();
+  }
 }
 export function useData<T>(
   path: string,
@@ -191,6 +215,7 @@ export async function createRun(
   input: string,
   session_id?: string,
   input_artifact_ids: string[] = [],
+  budget?: { max_tokens?: number; max_seconds?: number; max_cost_usd?: string },
 ) {
   const task = await api<Task>("tasks", "POST", {
     workspace_id: wid,
@@ -198,6 +223,7 @@ export async function createRun(
     input,
     session_id,
     input_artifact_ids,
+    budget,
   });
   return api<Run>("tasks/" + task.id + "/runs", "POST");
 }

@@ -5,8 +5,16 @@ from __future__ import annotations
 import asyncio
 from typing import TYPE_CHECKING
 
-from qtrade_agent.domain.models import DEFAULT_WORKSPACE, Workspace, now
-from qtrade_agent.evaluation.models import Dataset, DatasetSpec, Evaluation, Report
+from qtrade_agent.domain.models import DEFAULT_WORKSPACE, Run, Workspace, now
+from qtrade_agent.evaluation.models import (
+    Dataset,
+    DatasetSpec,
+    EvalCase,
+    Evaluation,
+    Expectations,
+    Report,
+)
+from qtrade_agent.evaluation.regression import from_trace
 from qtrade_agent.evaluation.scoring import score, summarize
 from qtrade_agent.governance.policy import PolicyViolation
 from qtrade_agent.kernel.lifecycle.transitions import LifecycleError
@@ -21,8 +29,25 @@ class Evaluations:
         self.repo = runtime.repo
         self.jobs: dict[str, asyncio.Task] = {}
 
+    def from_trace(
+        self,
+        run_id: str,
+        *,
+        expect: Expectations,
+        case_id: str | None = None,
+        input: str | None = None,
+        tags: tuple[str, ...] = (),
+    ) -> EvalCase:
+        return from_trace(self.repo, run_id, expect, case_id, input, tags)
+
     def publish(self, spec: DatasetSpec, *, workspace_id: str = DEFAULT_WORKSPACE) -> Dataset:
         self.repo.get(Workspace, workspace_id)
+        for case in spec.cases:
+            if (
+                case.source_run_id
+                and self.repo.get(Run, case.source_run_id).workspace_id != workspace_id
+            ):
+                raise PermissionError("Trace belongs to another workspace")
         with self.rt.lifecycle.atomic():
             previous = self.repo.latest_dataset(workspace_id, spec.name)
             if previous and previous.spec == spec:
@@ -121,6 +146,7 @@ class Evaluations:
                     workspace_id=dataset.workspace_id,
                     evaluation_id=job.id,
                     case_id=case.id,
+                    read_fixtures=case.read_fixtures,
                 )
                 run = await self.rt.runs.start(task.id)
                 job = self._save(job, "case_started", active_run_id=run.id)

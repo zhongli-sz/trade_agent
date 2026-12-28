@@ -4,7 +4,7 @@ from typing import Annotated, Literal, Self
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from qtrade_agent.domain.models import Record
+from qtrade_agent.domain.models import Record, ToolFixture
 
 Label = Annotated[str, Field(min_length=1, max_length=100, pattern=r"\S")]
 Text = Annotated[str, Field(min_length=1, max_length=16384, pattern=r"\S")]
@@ -35,10 +35,22 @@ class Expectations(Spec):
 
 
 class EvalCase(Spec):
+    source_run_id: Label | None = Field(default=None, exclude_if=lambda v: v is None)
+    source_agent: Label | None = Field(default=None, exclude_if=lambda v: v is None)
+    source_version: str | None = Field(default=None, exclude_if=lambda v: v is None)
+    read_fixtures: tuple[ToolFixture, ...] | None = Field(
+        default=None, exclude_if=lambda v: v is None
+    )
     id: Label
     input: Text
     expect: Expectations
     tags: tuple[Label, ...] = ()
+
+    @model_validator(mode="after")
+    def require_isolation(self):
+        if self.source_run_id and self.read_fixtures is None:
+            raise ValueError("Trace cases must use recorded tools")
+        return self
 
 
 class DatasetSpec(Spec):

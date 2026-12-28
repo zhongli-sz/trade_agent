@@ -24,10 +24,15 @@ from qtrade_agent.domain.models import (
 )
 from qtrade_agent.domain.models import AttemptStatus as A
 from qtrade_agent.domain.models import StepStatus as S
+from qtrade_agent.employees.agent import EmployeeProvider
 from qtrade_agent.engine.contracts import Agent, Decision, Settings
+from qtrade_agent.engine.progress import guard
+from qtrade_agent.evaluation.regression import fixture_result
+from qtrade_agent.kernel import budget
 from qtrade_agent.kernel.lifecycle.manager import Lifecycle
 from qtrade_agent.models.base import LocalDecisions, ModelError, ModelResponse
 from qtrade_agent.orchestration.supervisor import Supervisor
+from qtrade_agent.tools.approvals import verify_execution
 from qtrade_agent.tools.context import ToolContext, _current
 from qtrade_agent.tools.executor import check_approval, execute
 
@@ -68,6 +73,8 @@ async def tracked(runtime: Runtime[Context], step: Step, action):
         return step.output
     if step.operation_id and step.status != S.PENDING:
         raise UncertainWrite(step.id)
+    budget.check(lifecycle.repo, ctx.run)
+    left = budget.remaining(ctx.run)
     info = runtime.execution_info
     attempt = lifecycle.begin(
         ctx.run,
@@ -84,6 +91,8 @@ async def tracked(runtime: Runtime[Context], step: Step, action):
     # Providers with internal retries can spend the same total budget on one invocation.
     timeout = ctx.settings.timeout_seconds * (ctx.settings.max_attempts if single else 1)
     try:
+        if left is not None:
+            timeout = min(timeout, left)
         async with asyncio.timeout(None if step.type == StepType.SUBAGENT else timeout):
             result = await action(attempt)
             if not (step.type == StepType.TOOL_CALL and isinstance(result, ArtifactDraft)):
@@ -96,9 +105,23 @@ async def tracked(runtime: Runtime[Context], step: Step, action):
         raise
     except Exception as exc:
         error = f"{type(exc).__name__}: {exc}"
+        if isinstance(exc, budget.BudgetExceeded) and not step.operation_id:
+            lifecycle.end(ctx.run, attempt, A.FAILED, error=error)
+            raise
         if step.operation_id:
             lifecycle.end(ctx.run, attempt, A.UNKNOWN, error=error)
             raise UncertainWrite(step.id) from exc
+        try:
+            left = budget.remaining(ctx.run)
+            if (
+                isinstance(exc, TRANSIENT)
+                and left is not None
+                and left <= ctx.settings.retry_delay * 2 ** (info.node_attempt - 1)
+            ):
+                raise budget.BudgetExceeded("Insufficient time budget for retry")
+        except budget.BudgetExceeded as exhausted:
+            lifecycle.end(ctx.run, attempt, A.TIMED_OUT, error=str(exhausted))
+            raise exhausted from exc
         retry = (
             not single
             and isinstance(exc, TRANSIENT)
@@ -164,9 +187,24 @@ async def decide(state: State, runtime: Runtime[Context]):
                 dropped_turns=prompt.dropped_turns,
                 dropped_rounds=prompt.dropped_rounds,
             )
-            response = ModelResponse.model_validate(await agent.provider.generate(prompt.request))
-            if not local:
-                ctx.lifecycle.model_completed(ctx.run, attempt, response.usage)
+
+            def recorded(provider):
+                return budget.RecordedProvider(
+                    provider,
+                    ctx.lifecycle,
+                    ctx.run,
+                    attempt,
+                    ctx.supervisor.runtime.observability.prices,
+                    ctx.settings.capture_model_inputs,
+                )
+
+            provider = agent.provider
+            if isinstance(provider, EmployeeProvider):
+                if provider.provider is not None:
+                    provider = EmployeeProvider(provider.profile, recorded(provider.provider))
+            elif not local:
+                provider = recorded(provider)
+            response = ModelResponse.model_validate(await provider.generate(prompt.request))
             decision = agent.validate(response.decision, round_no=n, active=active)
         else:
             decision = Decision.model_validate(
@@ -193,13 +231,19 @@ async def decide(state: State, runtime: Runtime[Context]):
 
 async def prepare(state: State, runtime: Runtime[Context]):
     ctx = runtime.context
+    budget.check(ctx.lifecycle.repo, ctx.run)
     actions = state["decision"]["actions"]
+    guard(ctx, state["round_no"], actions)
     tools = [ctx.agent.tools[action["tool"]] for action in actions]
     if len(tools) > 1 and any(tool.write for tool in tools):
         raise ValueError("Schedule each external write in its own decision round")
     gate = None
     prefix = state["round_no"]
     parents = [state["plan_id"]]
+    if ctx.task.read_fixtures is not None and any(
+        tool.source in ("orchestration", "skill") for tool in tools
+    ):
+        raise PermissionError("Recorded cases cannot delegate or load executable skills")
     if ctx.supervisor.authorize(ctx.run, ctx.task, prefix, actions):
         gate = ctx.lifecycle.plan(
             ctx.run, f"{prefix}:approval", StepType.APPROVAL, "approval", actions, parents
@@ -238,8 +282,18 @@ def dispatch(state: State):
     if not state["approved"]:
         raise PermissionError("Approval denied")
     return [
-        Send("tool", {"step_id": key, "round": state["round_no"], "call_id": action.get("call_id")})
-        for key, action in zip(state["batch"], state["decision"]["actions"], strict=True)
+        Send(
+            "tool",
+            {
+                "index": index,
+                "step_id": key,
+                "round": state["round_no"],
+                "call_id": action.get("call_id"),
+            },
+        )
+        for index, (key, action) in enumerate(
+            zip(state["batch"], state["decision"]["actions"], strict=True)
+        )
     ]
 
 
@@ -247,12 +301,24 @@ async def execute_tool(job: dict, runtime: Runtime[Context]):
     ctx = runtime.context
     step = ctx.lifecycle.repo.get(Step, job["step_id"])
 
+    gated = ctx.supervisor.requires_approval(ctx.run, step.name)
+    gate = ctx.lifecycle.repo.get(Step, step.depends_on[0]) if gated else None
+    version = None
+    if gated and step.status != S.SUCCEEDED:
+        budget.check(ctx.lifecycle.repo, ctx.run)
+        check_approval(step, gate)
+        if step.type != StepType.SUBAGENT or not ctx.lifecycle.repo.child_task(step.id):
+            async with budget.before_deadline(ctx.run):
+                version = await verify_execution(
+                    ctx.agent.tools[step.name],
+                    gate,
+                    step,
+                    job["index"],
+                    ctx.settings.timeout_seconds,
+                )
+
     async def call(_attempt):
-        gated = ctx.supervisor.requires_approval(ctx.run, step.name)
-        gate = ctx.lifecycle.repo.get(Step, step.depends_on[0]) if gated else None
         if step.type == StepType.SUBAGENT:
-            if gated:
-                check_approval(step, gate)
             child = await ctx.supervisor.delegate(step)
             if child.status == RunStatus.WAITING:
                 interrupt({"kind": "subagent", "step_id": step.id, "child_run_id": child.id})
@@ -260,6 +326,8 @@ async def execute_tool(job: dict, runtime: Runtime[Context]):
                 raise RuntimeError("Child run has not finished")
             return ctx.supervisor.result(child)
         repo = ctx.lifecycle.repo
+        if ctx.task.read_fixtures is not None:
+            return fixture_result(repo, ctx.task.read_fixtures, step)
         context = ToolContext(
             ctx.task.workspace_id,
             ctx.task.session_id,
@@ -268,6 +336,7 @@ async def execute_tool(job: dict, runtime: Runtime[Context]):
             step.id,
             tuple(repo.get(Artifact, key) for key in ctx.task.input_artifact_ids),
             repo.read_artifact,
+            approved_version=version,
         )
         token = _current.set(context)
         try:

@@ -16,6 +16,7 @@ class ToolContext:
     step_id: str
     inputs: tuple[Artifact, ...]
     _read: Callable[[Artifact], bytes] = field(repr=False)
+    approved_version: str | None = None
 
     def read_artifact(self, artifact_id: str) -> bytes:
         for item in self.inputs:

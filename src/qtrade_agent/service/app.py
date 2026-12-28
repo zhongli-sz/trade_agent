@@ -9,7 +9,7 @@ from pathlib import Path
 from secrets import compare_digest
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, FastAPI, Header, HTTPException
+from fastapi import APIRouter, Depends, FastAPI, Header, HTTPException, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, PlainTextResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
@@ -22,16 +22,19 @@ from qtrade_agent.employees.agent import Models
 from qtrade_agent.employees.models import InvalidEmployee
 from qtrade_agent.engine.contracts import Agent, Settings
 from qtrade_agent.governance.policy import Governance
+from qtrade_agent.kernel.budget import BudgetReport
 from qtrade_agent.kernel.lifecycle.transitions import LifecycleError
 from qtrade_agent.kernel.runtime import AgentRuntime
 from qtrade_agent.observability.models import Metrics, ModelPrice, Trace, UsageReport
 from qtrade_agent.observability.prometheus import render
+from qtrade_agent.observability.replay import Recording, Replay
 from qtrade_agent.orchestration.contracts import AgentMessage
 from qtrade_agent.service.contracts import (
     AgentInfo,
     Approval,
     Availability,
     CreateTask,
+    IdempotencyKey,
     Limit,
     Offset,
     Receipt,
@@ -187,9 +190,16 @@ def create_app(
             raise LifecycleError("HTTP entry point is paused")
 
     @api.post("/tasks", status_code=201)
-    async def create_task(body: CreateTask, rt: Runtime) -> Task:
+    async def create_task(
+        body: CreateTask, rt: Runtime, idempotency_key: IdempotencyKey = None
+    ) -> Task:
         check_entry(rt, body.agent)
-        return await rt.tasks.create(**body.model_dump())
+        return await rt.tasks.create(
+            **body.model_dump(exclude={"acceptance", "budget"}),
+            budget=body.budget,
+            acceptance=body.acceptance,
+            idempotency_key=idempotency_key,
+        )
 
     @api.get("/tasks")
     async def list_tasks(
@@ -211,14 +221,18 @@ def create_app(
         return await rt.tasks.get(task_id)
 
     @api.post("/tasks/{task_id}/runs", status_code=202)
-    async def start_run(task_id: str, rt: Runtime) -> RunView:
+    async def start_run(
+        task_id: str, rt: Runtime, idempotency_key: IdempotencyKey = None
+    ) -> RunView:
         check_entry(rt, (await rt.tasks.get(task_id)).agent)
-        return RunView.model_validate(await rt.runs.start(task_id))
+        return RunView.model_validate(await rt.runs.start(task_id, idempotency_key=idempotency_key))
 
     @api.post("/tasks/{task_id}/rerun", status_code=202)
-    async def rerun(task_id: str, rt: Runtime) -> RunView:
+    async def rerun(task_id: str, rt: Runtime, idempotency_key: IdempotencyKey = None) -> RunView:
         check_entry(rt, (await rt.tasks.get(task_id)).agent)
-        return RunView.model_validate(await rt.tasks.rerun(task_id))
+        return RunView.model_validate(
+            await rt.tasks.rerun(task_id, idempotency_key=idempotency_key)
+        )
 
     @api.get("/runs")
     async def list_runs(
@@ -297,6 +311,24 @@ def create_app(
     @api.get("/runs/{run_id}/messages")
     async def messages(run_id: str, rt: Runtime) -> list[AgentMessage]:
         return await rt.supervisor.messages(run_id)
+
+    @api.get("/runs/{run_id}/budget")
+    async def tree_budget(run_id: str, rt: Runtime) -> BudgetReport:
+        return rt.runs.budget(run_id)
+
+    @api.get("/runs/{run_id}/attempts/{attempt_id}/input")
+    async def model_input(
+        run_id: str, attempt_id: str, rt: Runtime, response: Response
+    ) -> Recording:
+        response.headers["Cache-Control"] = "no-store"
+        return rt.runs.model_input(run_id, attempt_id)
+
+    @api.post("/runs/{run_id}/replay")
+    async def replay_run(
+        run_id: str, rt: Runtime, response: Response, from_step_id: str | None = None
+    ) -> Replay:
+        response.headers["Cache-Control"] = "no-store"
+        return rt.runs.replay(run_id, from_step_id=from_step_id)
 
     @api.get("/runs/{run_id}/trace")
     async def trace(run_id: str, rt: Runtime) -> Trace:

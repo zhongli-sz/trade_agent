@@ -4,6 +4,7 @@ from types import MappingProxyType
 
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, model_validator
 
+from qtrade_agent.domain.models import Acceptance, Budget
 from qtrade_agent.governance.policy import Permissions
 from qtrade_agent.orchestration.contracts import delegation_tool
 from qtrade_agent.tools.registry import Tool
@@ -44,6 +45,7 @@ class Agent:
     version: str = "1"
     subagents: tuple[str, ...] = ()
     permissions: Permissions = field(default_factory=Permissions)
+    acceptance: Acceptance | None = None
 
     def __post_init__(self):
         tools = dict(self.tools)
@@ -57,6 +59,7 @@ class Agent:
     def snapshot(self) -> dict:
         return {
             "version": self.version,
+            **({"acceptance": self.acceptance.model_dump(mode="json")} if self.acceptance else {}),
             **({"subagents": list(self.subagents)} if self.subagents else {}),
             **(
                 {"permissions": self.permissions.model_dump(mode="json")}
@@ -66,6 +69,7 @@ class Agent:
             "tools": {
                 name: {
                     "write": t.write,
+                    **({"versioned": True} if t.resource_version else {}),
                     "approval": t.gated,
                     **(
                         {"source": t.source, "parameters": t.parameters()}
@@ -80,6 +84,13 @@ class Agent:
 
 class Settings(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid", allow_inf_nan=False)
+    budget: Budget | None = Field(default=None, exclude_if=lambda v: v is None)
+    capture_model_inputs: bool = Field(default=True, exclude_if=lambda v: v)
+    max_repeated_calls: int | None = Field(default=3, ge=2, exclude_if=lambda v: v == 3)
+    max_stagnant_rounds: int | None = Field(default=5, ge=2, exclude_if=lambda v: v == 5)
+    approval_ttl_seconds: int = Field(
+        default=86400, gt=0, le=31536000, exclude_if=lambda v: v == 86400
+    )
     max_attempts: int = Field(default=3, ge=1)
     max_rounds: int = Field(default=12, ge=1)
     timeout_seconds: float = Field(default=60, gt=0)
