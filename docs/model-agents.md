@@ -23,7 +23,19 @@ context:
 
 - `AgentSpec.load(path)` 从角色目录下的 Markdown 读取指令。直接用 Python 初始化 `AgentSpec` 时，`instructions` 是正文。版本号使用字符串。未知字段、重复键、重复工具以及指向目录外的指令文件会被拒绝。
 - `model.provider` 默认为 `codex`。只填 `model.name` 就能指定 Codex 模型。省略整个 `model` 时使用 Codex CLI 的默认模型。其他服务需明确指定模型名。
-- 省略 `build_agent` 的 `providers` 时内置 `codex`。显式传入映射时只允许其中注册的服务，空映射也不会自动补入 Codex。未知服务会报错。
+- 支持在 `agent.yaml` 中直接配置 OpenAI 兼容接口（`provider: openai` 或 `openai_compatible`），通过 `base_url` 指定接口根路径、通过 `api_key_env` 指定读取密钥的环境变量名（省略 `api_key_env` 时依次读取 `QTRADE_API_KEY`、`OPENAI_API_KEY`；省略 `base_url` 时依次读取 `QTRADE_BASE_URL` 或默认 `https://api.openai.com/v1`）：
+
+```yaml
+model:
+  provider: openai
+  name: gpt-4.1-mini
+  base_url: https://api.openai.com/v1
+  api_key_env: OPENAI_API_KEY
+  temperature: 0.2
+  max_output_tokens: 1024
+```
+
+- 省略 `build_agent` 的 `providers` 时内置支持 `codex` 与 `openai` / `openai_compatible`。显式传入映射时只允许其中注册的服务，空映射也不会自动补入内置服务。未知服务会报错。
 - 模型密钥和服务地址在应用侧注入。Run 快照保存角色指令、模型配置、工具定义和权限标记。恢复时校验快照。修改工具实现、模型后端或供应商逻辑时，请同步升级角色版本，运行时无法自动识别这些代码变更。
 - `tools` 默认空。配置只能选取已注册的工具，名称由英文字母、数字、下划线和连字符组成，最长 64 个字符。模型工具需提供非空 description 和 Pydantic BaseModel 类型的 args_schema。模型返回的一批动作在分发前统一校验，未知工具、额外参数、错误类型和重复调用 ID 会让本轮失败。写入仍需独占一轮并经过审批。
 - 输入、输出和指令会写入本地业务库或检查点。密钥应保存在服务端凭据配置中，切勿写入角色文件或工具参数。外部模型和工具需由应用自行控制数据访问范围。

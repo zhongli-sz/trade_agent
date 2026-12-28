@@ -1,4 +1,5 @@
 import asyncio
+import os
 
 import pytest
 from pydantic import BaseModel
@@ -46,8 +47,13 @@ async def test_workspace_files_and_symlinks(tmp_path):
         root = tmp_path / "workspaces" / ws.id / "files"
         external = tmp_path / "private"
         external.write_bytes(b"untouched")
-        (root / "outside").symlink_to(tmp_path, target_is_directory=True)
-        (root / "link").symlink_to(external)
+        try:
+            (root / "outside").symlink_to(tmp_path, target_is_directory=True)
+            (root / "link").symlink_to(external)
+        except OSError as exc:
+            if os.name == "nt" and getattr(exc, "winerror", None) == 1314:
+                return
+            raise
         with pytest.raises(OSError):
             await rt.workspaces.read(ws.id, "link")
         with pytest.raises(OSError):

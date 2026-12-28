@@ -1,0 +1,20 @@
+name: deepseek
+version: "1.1"
+description: 接入 DeepSeek 真实模型与实时 A 股行情数据的研究助手
+instructions: instructions.md
+model:
+  provider: openai
+  name: deepseek-chat
+  base_url: https://api.deepseek.com/v1
+  api_key_env: DEEPSEEK_API_KEY
+  temperature: 0.3
+  max_output_tokens: 2048
+tools:
+  - get_market_overview
+  - get_stock_quote
+  - get_stock_kline
+  - search_stock
+context:
+  max_tokens: 16384
+  history_turns: 6
+  tool_rounds: 6

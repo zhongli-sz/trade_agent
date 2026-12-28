@@ -57,20 +57,36 @@ def make_agent(spec: AgentSpec, mode: str | None = None):
         if mode == "codex":
             name = spec.model.name if spec.model.provider == "codex" else "default"
             name = os.getenv("QTRADE_CODEX_MODEL") or name
-        elif mode == "chat":
-            name = os.getenv("QTRADE_MODEL")
+            model = ModelSpec(
+                provider="codex",
+                name=name,
+                reasoning_effort=spec.model.reasoning_effort,
+                max_output_tokens=spec.model.max_output_tokens,
+            )
+        elif mode in ("chat", "openai"):
+            name = os.getenv("QTRADE_MODEL") or (
+                spec.model.name if spec.model.provider in ("openai", "openai_compatible") else None
+            )
             if not name:
-                raise SystemExit("--live 需要设置 QTRADE_MODEL 和 QTRADE_API_KEY。")
+                raise SystemExit(
+                    "--live 需要设置 QTRADE_MODEL 和 QTRADE_API_KEY（或在 agent.yaml 配置 openai 模型）。"
+                )
+            model = ModelSpec(
+                provider="openai",
+                name=name,
+                base_url=os.getenv("QTRADE_BASE_URL") or spec.model.base_url,
+                api_key_env=spec.model.api_key_env,
+                temperature=spec.model.temperature,
+                max_output_tokens=spec.model.max_output_tokens,
+            )
         elif mode == "offline":
-            name = "example-researcher"
+            model = ModelSpec(
+                provider="offline",
+                name="example-researcher",
+                max_output_tokens=spec.model.max_output_tokens,
+            )
         else:
             raise ValueError(f"Unknown mode: {mode}")
-        model = ModelSpec(
-            provider=mode,
-            name=name,
-            reasoning_effort=spec.model.reasoning_effort if mode == "codex" else None,
-            max_output_tokens=spec.model.max_output_tokens,
-        )
         spec = spec.model_copy(update={"model": model})
 
     providers = None
@@ -82,12 +98,17 @@ def make_agent(spec: AgentSpec, mode: str | None = None):
         providers = {
             "chat": OpenAICompatibleProvider(
                 api_key=os.environ["QTRADE_API_KEY"],
-                base_url=os.getenv("QTRADE_BASE_URL", "https://api.openai.com/v1"),
+                base_url=spec.model.base_url or os.getenv("QTRADE_BASE_URL", "https://api.openai.com/v1"),
             )
         }
 
     tool = Tool(lookup_sample, description="查询 A 或 B 对应的本地模拟数据", args_schema=LookupArgs)
-    return build_agent(spec, providers=providers, tools={"lookup_sample": tool})
+    try:
+        return build_agent(spec, providers=providers, tools={"lookup_sample": tool})
+    except ValueError as exc:
+        if "API key environment variable" in str(exc):
+            raise SystemExit(str(exc)) from None
+        raise
 
 
 async def main(mode: str | None = None):

@@ -1,3 +1,4 @@
+import os
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 
@@ -6,6 +7,7 @@ from qtrade_agent.engine.contracts import Decision, Tool
 from qtrade_agent.governance.policy import Permissions
 from qtrade_agent.models.base import ModelProvider
 from qtrade_agent.models.codex_cli import CodexCLIProvider
+from qtrade_agent.models.openai_compatible import OpenAICompatibleProvider
 from qtrade_agent.orchestration.contracts import delegation_tool
 from qtrade_agent.skills.registry import Skill, SkillRegistry, skill_tools
 from qtrade_agent.tools.registry import ToolRegistry, definitions
@@ -97,6 +99,34 @@ class ModelAgent:
         return Decision(actions=checked, answer=decision.answer)
 
 
+_OPENAI_PROVIDERS = ("openai", "openai_compatible")
+_DEFAULT_OPENAI_BASE_URL = "https://api.openai.com/v1"
+_DEFAULT_OPENAI_KEY_ENVS = ("QTRADE_API_KEY", "OPENAI_API_KEY")
+
+
+def _default_provider(spec: AgentSpec) -> ModelProvider:
+    model = spec.model
+    if model.provider == "codex":
+        return CodexCLIProvider()
+    if model.provider in _OPENAI_PROVIDERS:
+        if model.api_key_env:
+            api_key = os.getenv(model.api_key_env)
+            if not api_key or not api_key.strip():
+                raise ValueError(f"Missing API key environment variable: {model.api_key_env}")
+        else:
+            api_key = next(
+                (val for key in _DEFAULT_OPENAI_KEY_ENVS if (val := os.getenv(key)) and val.strip()),
+                None,
+            )
+            if not api_key:
+                raise ValueError(
+                    "Missing API key environment variable: set QTRADE_API_KEY or OPENAI_API_KEY"
+                )
+        base_url = model.base_url or os.getenv("QTRADE_BASE_URL") or _DEFAULT_OPENAI_BASE_URL
+        return OpenAICompatibleProvider(api_key=api_key, base_url=base_url)
+    raise ValueError(f"Unknown model provider: {model.provider}")
+
+
 def build_agent(
     spec: AgentSpec,
     *,
@@ -106,7 +136,9 @@ def build_agent(
 ) -> ModelAgent:
     # An explicitly supplied registry remains an allowlist, even when empty.
     if providers is None:
-        providers = {"codex": CodexCLIProvider()}
-    if spec.model.provider not in providers:
-        raise ValueError(f"Unknown model provider: {spec.model.provider}")
-    return ModelAgent(spec, providers[spec.model.provider], tools or {}, skills or SkillRegistry())
+        provider = _default_provider(spec)
+    else:
+        if spec.model.provider not in providers:
+            raise ValueError(f"Unknown model provider: {spec.model.provider}")
+        provider = providers[spec.model.provider]
+    return ModelAgent(spec, provider, tools or {}, skills or SkillRegistry())

@@ -1,3 +1,4 @@
+import os
 from pathlib import Path
 
 import pytest
@@ -173,7 +174,12 @@ def test_reference_cannot_follow_symlink_outside_skill(tmp_path):
     target = tmp_path / "external"
     target.write_text("unrelated")
     old.unlink()
-    old.symlink_to(target)
+    try:
+        old.symlink_to(target)
+    except OSError as exc:
+        if os.name == "nt" and getattr(exc, "winerror", None) == 1314:
+            pytest.skip("Windows symlink privilege required")
+        raise
     with pytest.raises(ValueError, match="outside"):
         SkillRegistry.discover(tmp_path)
 

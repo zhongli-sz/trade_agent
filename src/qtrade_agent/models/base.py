@@ -22,6 +22,12 @@ class ModelSpec(BaseModel):
     )
     provider: str = Field(default="codex", min_length=1)
     name: str = Field(min_length=1)
+    base_url: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    api_key_env: str | None = Field(
+        default=None,
+        pattern=r"^[A-Za-z_][A-Za-z0-9_]*$",
+        exclude_if=lambda value: value is None,
+    )
     reasoning_effort: ReasoningEffort | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
@@ -36,6 +42,12 @@ class ModelSpec(BaseModel):
             if data.get("reasoning_effort") is None:
                 data["reasoning_effort"] = DEFAULT_CODEX_REASONING_EFFORT
         return data
+
+    @model_validator(mode="after")
+    def validate_endpoint(self):
+        if self.base_url is not None and not self.base_url.startswith(("http://", "https://")):
+            raise ValueError("base_url must start with http:// or https://")
+        return self
 
 
 @dataclass(frozen=True)

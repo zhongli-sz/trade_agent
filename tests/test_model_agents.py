@@ -1,4 +1,5 @@
 import json
+import os
 from pathlib import Path
 
 import httpx
@@ -88,16 +89,92 @@ def test_role_loading_and_binding(tmp_path):
     root = tmp_path / "agent"
     root.mkdir()
     (tmp_path / "private.md").write_text("private")
-    (root / "link.md").symlink_to(tmp_path / "private.md")
+    illegal_names = ["../private.md"]
+    try:
+        (root / "link.md").symlink_to(tmp_path / "private.md")
+    except OSError as exc:
+        if not (os.name == "nt" and getattr(exc, "winerror", None) == 1314):
+            raise
+    else:
+        illegal_names.append("link.md")
     duplicate = root / "duplicate.yaml"
     duplicate.write_text("tools: []\ntools: [read]\n")
     with pytest.raises(ValueError, match="Duplicate key"):
         AgentSpec.load(duplicate)
-    for name in ("../private.md", "link.md"):
+    for name in illegal_names:
         path = root / "agent.yaml"
         path.write_text(f"instructions: {name}")
         with pytest.raises(ValueError, match="inside"):
             AgentSpec.load(path)
+
+
+def test_openai_compatible_config_and_auto_binding(tmp_path, monkeypatch):
+    root = tmp_path / "openai_role"
+    root.mkdir()
+    (root / "instructions.md").write_text("你是一个助手。", encoding="utf-8")
+    config = root / "agent.yaml"
+    config.write_text(
+        "name: api-agent\n"
+        'version: "1.0"\n'
+        "instructions: instructions.md\n"
+        "model:\n"
+        "  provider: openai\n"
+        "  name: gpt-4.1-mini\n"
+        "  base_url: https://example.com/v1\n"
+        "  api_key_env: CUSTOM_LLM_KEY\n"
+        "  temperature: 0.3\n"
+        "  max_output_tokens: 512\n",
+        encoding="utf-8",
+    )
+    role = AgentSpec.load(config)
+    assert role.model.provider == "openai"
+    assert role.model.base_url == "https://example.com/v1"
+    assert role.model.api_key_env == "CUSTOM_LLM_KEY"
+
+    monkeypatch.delenv("CUSTOM_LLM_KEY", raising=False)
+    with pytest.raises(ValueError, match="CUSTOM_LLM_KEY"):
+        build_agent(role)
+    with pytest.raises(ValueError, match="Unknown model provider"):
+        build_agent(role, providers={})
+
+    secret = "sk-secret-do-not-leak"
+    monkeypatch.setenv("CUSTOM_LLM_KEY", secret)
+    agent = build_agent(role)
+    assert isinstance(agent.provider, OpenAICompatibleProvider)
+    assert agent.provider._url == "https://example.com/v1/chat/completions"
+    snapshot = agent.snapshot()
+    assert snapshot["spec"]["model"]["base_url"] == "https://example.com/v1"
+    assert snapshot["spec"]["model"]["api_key_env"] == "CUSTOM_LLM_KEY"
+    assert secret not in json.dumps(snapshot)
+
+    # Fallback to default env vars when api_key_env / base_url are omitted
+    monkeypatch.delenv("QTRADE_API_KEY", raising=False)
+    monkeypatch.setenv("OPENAI_API_KEY", secret)
+    monkeypatch.delenv("QTRADE_BASE_URL", raising=False)
+    minimal = AgentSpec(
+        name="minimal",
+        version="1",
+        instructions="review",
+        model={"provider": "openai_compatible", "name": "deepseek-chat"},
+    )
+    minimal_agent = build_agent(minimal)
+    assert isinstance(minimal_agent.provider, OpenAICompatibleProvider)
+    assert minimal_agent.provider._url == "https://api.openai.com/v1/chat/completions"
+
+    with pytest.raises(ValidationError):
+        AgentSpec(
+            name="bad",
+            version="1",
+            instructions="review",
+            model={"provider": "openai", "name": "m", "base_url": "ftp://invalid"},
+        )
+    with pytest.raises(ValidationError):
+        AgentSpec(
+            name="bad",
+            version="1",
+            instructions="review",
+            model={"provider": "openai", "name": "m", "api_key_env": "bad key"},
+        )
 
 
 async def test_http_provider_parallel_round_trip_and_usage(tmp_path):
