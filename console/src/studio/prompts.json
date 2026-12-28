@@ -29,6 +29,7 @@
         },
         {
           "name": "申报金额",
+          "widget": "invoice_total",
           "value": "600.00"
         },
         {
@@ -78,6 +79,7 @@
             },
             {
               "name": "发票金额明细",
+              "widget": "invoice",
               "value": "200, 160"
             },
             {
@@ -100,6 +102,7 @@
             },
             {
               "name": "申报金额",
+              "widget": "invoice_total",
               "value": "86.00"
             },
             {

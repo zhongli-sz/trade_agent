@@ -943,6 +943,49 @@ async def test_rag_scoped_to_linked_corpus_and_okf_priority(tmp_path):
             kb.lookup(free, {"问题": "住宿报销"})
 
 
+@pytest.mark.parametrize(
+    ("index", "field", "text", "expected"),
+    [
+        (0, "发票金额明细", "税额 30.00\n价税合计（小写）￥1,260.00", "1260.00"),
+        (1, "简历摘要", "使用 Python、SQL 和 Redis", "使用 Python、SQL 和 Redis"),
+    ],
+)
+async def test_system_attachment_is_scoped_to_published_field(
+    tmp_path, index, field, text, expected
+):
+    spec = SAMPLES[index]["draft"]
+    async with service(tmp_path) as client:
+        key = (await client.post(ROOT, json=spec)).json()["id"]
+        path = ROOT + "/" + key
+        (await client.post(path + "/publish", json={"revision": 1})).raise_for_status()
+        token = (await client.post(path + "/systems", json={"system": "OA"})).json()["token"]
+        url = path + "/document-text"
+        params = {"ext": "TXT", "field": field}
+        assert (await client.post(url, params=params, content=text)).status_code == 403
+        assert (
+            await client.post(url, params=params, headers={"Authorization": ""})
+        ).status_code == 401
+        for patch in ({"topic": "未知事项"}, {"field": spec["inputs"][0]["name"]}):
+            result = await client.post(
+                url, params={**params, **patch}, headers=auth(token), content=text
+            )
+            assert result.status_code == 422
+        parsed = await client.post(url, params=params, headers=auth(token), content=text)
+        assert parsed.headers["cache-control"] == "no-store"
+        result = parsed.json()
+        assert result["text"] == text
+        value = result["amount"] if index == 0 else result["text"]
+        assert value == expected
+        assert (await client.get(path + "/calls")).json() == []
+        delivery = await client.post(
+            path + "/invoke", headers=auth(token), json={**data(spec), field: value}
+        )
+        assert delivery.json()["status"] == "succeeded"
+        await client.post(path + "/systems/revoke", json={"system": "OA"})
+        result = await client.post(url, params=params, headers=auth(token), content=text)
+        assert result.status_code == 403
+
+
 async def test_employee_keys_survive_release_and_restart_and_isolate_clients(tmp_path):
     spec = SAMPLES[0]["draft"]
     fields = data(spec)

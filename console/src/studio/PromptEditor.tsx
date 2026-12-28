@@ -1,6 +1,8 @@
 import { useState, useEffect, useRef } from "react";
 import { FileUp, Sparkles } from "lucide-react";
-import { fileText, Sources } from "./Knowledge";
+import { readFile } from "./documents";
+import { InvoiceReview, type Invoice } from "./InvoiceReview";
+import { Sources } from "./Knowledge";
 import { type Profile, type Catalog, type Field } from "./model";
 
 export function PromptEditor({
@@ -152,17 +154,23 @@ export function PromptEditor({
 
 export function PromptInputs({
   fields,
+  setPending,
   set,
   busy,
   clear,
 }: {
   fields: Field[];
+  setPending: (pending: boolean) => void;
   set: (rows: Field[]) => void;
   busy: boolean;
   clear: () => void;
 }) {
   const initial = useRef(fields);
   const [loading, load] = useState(-1);
+  const [review, setReview] = useState<{
+    index: number;
+    invoices: Invoice[];
+  } | null>(null);
   const [files, name] = useState<Record<number, string>>({});
   const [error, fail] = useState("");
   const active = useRef<AbortController | null>(null);
@@ -171,21 +179,48 @@ export function PromptInputs({
     set(fields.map((f, i) => (index === i ? { ...f, value } : f)));
     clear();
   }
-  async function upload(file: File, index: number) {
+  async function upload(selected: File[], index: number, invoice: boolean) {
+    fail("");
+    clear();
+    if (selected.length > 10) {
+      fail("一次最多上传 10 张发票。");
+      return;
+    }
     const controller = new AbortController();
     active.current = controller;
     load(index);
-    name((old) => ({ ...old, [index]: "" }));
-    fail("");
-    replace(index, "");
+    setPending(true);
+    const invoices: Invoice[] = [];
     try {
-      const text = await fileText(file, controller.signal);
-      if (!controller.signal.aborted) {
-        replace(index, text);
-        name((old) => ({ ...old, [index]: file.name }));
+      for (const file of selected) {
+        const data = await readFile(
+          file,
+          invoice ? "invoice" : "document",
+          controller.signal,
+        );
+        if (controller.signal.aborted) return;
+        if (invoice) {
+          invoices.push({ ...data, name: file.name });
+        } else {
+          replace(index, data.text);
+          name((old) => ({
+            ...old,
+            [index]: file.name + (data.ocr ? " · OCR，请核对正文" : ""),
+          }));
+        }
       }
+      if (invoice) setReview({ index, invoices });
+      else setPending(false);
     } catch (e) {
-      if (!controller.signal.aborted) fail((e as Error).message);
+      if (!controller.signal.aborted) {
+        fail(
+          selected[invoices.length].name +
+            "：" +
+            (e as Error).message +
+            " 已保留原值。",
+        );
+        setPending(false);
+      }
     } finally {
       load(-1);
     }
@@ -194,36 +229,55 @@ export function PromptInputs({
     <>
       {fields.map((f, i) => {
         const doc = f.widget === "document";
+        const invoice = f.widget === "invoice" || f.widget === "invoice_total";
         const long =
           doc ||
           f.widget === "multiline" ||
           (!f.widget && (initial.current[i]?.value.length ?? 0) > 30);
         const Input = long ? "textarea" : "input";
         const label = f.display || f.name || "未命名字段";
-        const disabled = busy || loading >= 0;
+        const disabled = busy || loading >= 0 || !!review;
         return (
-          <div className={(long ? "s-wide " : "") + "s-prompt-field"} key={i}>
-            {doc && (
+          <div
+            className={(long || invoice ? "s-wide " : "") + "s-prompt-field"}
+            key={i}
+          >
+            {(doc || invoice) && (
               <label className="s-upload">
                 <span className="s-inline">
                   <FileUp size={16} />
                   {loading === i
                     ? "正在解析…"
-                    : files[i] || "上传文件 · " + label}
+                    : files[i] ||
+                      (invoice ? "上传发票 · " : "上传文件 · ") + label}
                 </span>
-                <small>PDF、DOCX、TXT、MD · 4 MB 以内</small>
+                <small>PDF、JPG、PNG、DOCX、TXT、MD · 每份 ≤ 4 MB</small>
+                {invoice && <small>每份一张发票，可多选，最多 10 张</small>}
                 <input
-                  aria-label={"上传文件 · " + label}
+                  aria-label={(invoice ? "上传发票 · " : "上传文件 · ") + label}
                   disabled={disabled}
                   type="file"
-                  accept=".pdf,.docx,.txt,.md"
+                  multiple={invoice}
+                  accept=".pdf,.docx,.txt,.md,.jpg,.jpeg,.png"
                   onChange={(e) => {
-                    const file = e.target.files?.[0];
+                    const selected = Array.from(e.target.files ?? []);
                     e.target.value = "";
-                    if (file) void upload(file, i);
+                    if (selected.length) void upload(selected, i, invoice);
                   }}
                 />
               </label>
+            )}
+            {review?.index === i && (
+              <InvoiceReview
+                invoices={review.invoices}
+                totalOnly={f.widget === "invoice_total"}
+                label={label}
+                close={(value) => {
+                  if (value !== undefined) replace(i, value);
+                  setReview(null);
+                  setPending(false);
+                }}
+              />
             )}
             <label>
               {label}

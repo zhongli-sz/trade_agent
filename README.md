@@ -46,7 +46,7 @@ QTRADE_EMPLOYEE_CODEX_MODEL= QTRADE_EMPLOYEE_OLLAMA_MODEL= \
   npm --prefix console run dev
 ```
 
-上面的命令临时禁用数字员工的模型后端，退出后清除演示数据。打开[数字员工工作台](http://127.0.0.1:5173/#people)，选择「财务报销专员 → 试运行」。把报销金额改为 `1160`，已交凭证改为「发票、行程单」，再点「运行样例」，检查金额和凭证是否都通过核对。也可以[在本机验证发布、签发密钥和外部调用](docs/digital-employees.md#离线验证发布与调用)。
+上面的命令临时禁用数字员工的模型后端，退出后清除演示数据。打开[数字员工工作台](http://127.0.0.1:5173/#people)，选择「财务报销专员 → 试运行」。把报销金额改为 `1160`，已交凭证改为「发票、行程单」，再点「运行样例」，检查金额和凭证是否都通过核对。在「系统接入 → 测试调用」可[一次提交业务字段和发票或简历](docs/digital-employees.md#业务系统一次提交字段和附件)，核对票面金额或提取简历正文。也可以[在本机验证发布、签发密钥和外部调用](docs/digital-employees.md#离线验证发布与调用)。
 
 要体验 Prompt 岗位、知识库和 MCP 工具，可用 `QTRADE_STUDIO_DIR=.qtrade/studio npm --prefix console run dev` 保留数据。示例会检测本机 Codex CLI 和 Ollama，模型试运行可能发送输入并消耗额度。详见[模型配置](docs/digital-employees.md#本地使用)。从[开发控制台](http://127.0.0.1:5173/#overview)可查看任务与执行树。连接已有服务及部署方法见 [Web Console 使用指南](docs/console.md)。
 

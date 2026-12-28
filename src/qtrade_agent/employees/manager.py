@@ -274,6 +274,14 @@ class Employees:
             self.rt._roles[role] = agent
         return revision
 
+    def has_upload(self, key, source, version, idempotency_key, digest) -> bool:
+        request = RequestKey.make(
+            idempotency_key,
+            ("employee", key, source, "test" if version is not None else "invoke"),
+            [None, version, digest],
+        )
+        return request is not None and request.lookup(self.rt.repo, Run) is not None
+
     async def execute(
         self,
         key: str,
@@ -282,7 +290,9 @@ class Employees:
         revision: int | None = None,
         source: str | None = None,
         version: int | None = None,
+        invoice_facts: dict[str, str] | None = None,
         idempotency_key: str | None = None,
+        attachment_digest: str | None = None,
     ) -> Delivery:
         e = self.get(key)
         mode = "debug" if source is None else "test" if version is not None else "invoke"
@@ -291,7 +301,9 @@ class Employees:
         request = RequestKey.make(
             idempotency_key,
             ("employee", key, source, mode),
-            [revision, version, data, None],
+            [revision, version, attachment_digest]
+            if attachment_digest
+            else [revision, version, data, invoice_facts],
         )
         run = request.lookup(self.rt.repo, Run) if request else None
         if run:
@@ -302,7 +314,11 @@ class Employees:
             ).fetchone()
             profile = Profile.model_validate_json(row[0])
             revision, version = row[1:]
-            data = json.loads(task.input)
+            saved = json.loads(task.input)
+            if isinstance(saved.get("input"), dict):
+                data, invoice_facts = saved["input"], saved["invoice"]
+            else:
+                data, invoice_facts = saved, None
             if not run.finished_at and run.id not in self.rt.runs.drivers:
                 raise LifecycleError(f"Original run requires recovery: {run.id}")
         else:
@@ -324,6 +340,7 @@ class Employees:
                 profile.check_input(data)
                 role = f"employee.{key}.v{version}"
             revision = self.bind(role)
+            task_input = {"input": data, "invoice": invoice_facts} if invoice_facts else data
             required = [CATALOG[k].key for k in profile.skills]
             if profile.knowledge:
                 required.append(SEARCH)
@@ -335,7 +352,7 @@ class Employees:
             )
             # Commit the identity and all submission records before scheduling the driver.
             with self.rt.lifecycle.atomic():
-                task = self.rt.lifecycle.create(role, encode(data), acceptance=criteria)
+                task = self.rt.lifecycle.create(role, encode(task_input), acceptance=criteria)
                 run = self.rt.runs.queue(task.id, rerun=False, request=request)
                 self.rt.lifecycle.emit(
                     "employee.invoked",
@@ -379,6 +396,6 @@ class Employees:
             run_id=run.id,
             status=run.status,
             result=json.loads(run.output) if ok else None,
-            facts={**facts, **lookup.get("facts", {})},
+            facts={**facts, **lookup.get("facts", {}), **(invoice_facts or {})},
             error=None if ok else (run.error or "执行已取消"),
         )

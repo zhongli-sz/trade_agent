@@ -11,7 +11,7 @@
     {"name": "员工职级", "value": "普通员工"},
     {"name": "出差城市", "value": "上海"},
     {"name": "城市等级", "value": "一线城市"},
-    {"name": "申报金额", "value": "600.00"},
+    {"name": "申报金额", "widget": "invoice_total", "value": "600.00"},
     {"name": "计费数量", "value": "1"},
     {"name": "单位限额", "value": "500.00"}
   ],

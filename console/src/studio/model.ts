@@ -31,7 +31,12 @@ export type Employee = {
   id: string;
   revision: number;
   draft: Profile;
-  release: { version: number; profile: Profile; systems: string[] } | null;
+  release: {
+    version: number;
+    profile: Profile;
+    systems: string[];
+    attachment_fields?: Record<string, Record<string, string>>;
+  } | null;
 };
 export type Delivery = {
   knowledge_chars?: number;

@@ -1,7 +1,7 @@
 import re
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, computed_field, model_validator
 
 from qtrade_agent.employees.capabilities import CATALOG
 from qtrade_agent.employees.prompt import compile_prompt
@@ -25,7 +25,7 @@ class Slot(Frozen):
     name: Label
     value: Text
     display: Label = Field(default="", exclude_if=lambda value: not value)
-    widget: Literal["text", "multiline", "document", "id"] = Field(
+    widget: Literal["text", "multiline", "document", "invoice", "invoice_total", "id"] = Field(
         default="text", exclude_if=lambda value: value == "text"
     )
     on_violation: Label = Field(default="", exclude_if=lambda x: not x)
@@ -118,6 +118,27 @@ class Profile(Frozen):
                     }
                 )
         raise InvalidEmployee("未知事项，请选择岗位支持的事项")
+
+    def attachment_fields(self) -> dict[str, str]:
+        """Resolve upload targets for this topic, including pre-widget templates."""
+        fields = {slot.name.strip(): slot.widget for slot in self.inputs}
+        targets = {
+            name: kind
+            for name, kind in fields.items()
+            if kind in ("document", "invoice", "invoice_total")
+        }
+        if self.department == "财务部" and not any(
+            k.startswith("invoice") for k in targets.values()
+        ):
+            if fields.get("发票金额明细") == "text":
+                targets["发票金额明细"] = "invoice"
+            elif fields.get("申报金额") == "text" and (
+                self.topic.endswith("报销") or "限额判定" in self.skills or "计费数量" in fields
+            ):
+                targets["申报金额"] = "invoice_total"
+        if self.department == "人力资源部" and fields.get("简历摘要") == "text":
+            targets["简历摘要"] = "document"
+        return targets
 
     def check(self):
         if self.mcp_tools or self.agent_skills:
@@ -235,6 +256,14 @@ class Release(Frozen):
     version: int
     profile: Profile
     systems: tuple[str, ...]
+
+    @computed_field
+    @property
+    def attachment_fields(self) -> dict[str, dict[str, str]]:
+        return {
+            topic: self.profile.for_topic(topic).attachment_fields()
+            for topic in (self.profile.topic, *(a.name for a in self.profile.assignments))
+        }
 
 
 class Employee(Frozen):

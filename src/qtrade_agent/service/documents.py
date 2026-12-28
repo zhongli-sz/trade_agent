@@ -1,11 +1,13 @@
 """Parse a document without persisting the uploaded file."""
 
 from io import BytesIO
+from typing import Literal
 from zipfile import ZipFile
 
 from fastapi import HTTPException, Request, Response
 from starlette.concurrency import run_in_threadpool
 
+from qtrade_agent.employees.invoice import invoice_amount
 from qtrade_agent.employees.knowledge import MAX_BODY_CHARS
 
 from .ocr import recognize
@@ -72,9 +74,17 @@ def extract(
     return text, ocr
 
 
-async def parse_document(request: Request, response: Response, ext: str):
+async def parse_document(
+    request: Request,
+    response: Response,
+    ext: str,
+    mode: Literal["document", "invoice"] = "document",
+):
     response.headers["Cache-Control"] = "no-store"
-    return await _parse(request, ext, MAX_INPUT_CHARS, allow_ocr=True)
+    result = await _parse(request, ext, MAX_INPUT_CHARS, allow_ocr=True)
+    if mode == "invoice":
+        result["amount"] = invoice_amount(result["text"])
+    return result
 
 
 async def parse_knowledge(request: Request, ext: str):

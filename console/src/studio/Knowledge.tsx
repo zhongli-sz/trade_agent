@@ -10,8 +10,9 @@ import {
   Check,
   ArrowUpRight,
 } from "lucide-react";
-import { api, download, go, headers, useData } from "../api";
+import { api, download, go, useData } from "../api";
 import { root, type Profile, type Employee } from "./model";
+import { readFile } from "./documents";
 import "./knowledge.css";
 
 type Edition = {
@@ -51,24 +52,6 @@ function parseAliases(text: string) {
 
 const path = root + "/knowledge";
 const link = (id: string, v?: number) => "knowledge/" + id + (v ? "/" + v : "");
-export async function fileText(
-  file: File,
-  signal?: AbortSignal,
-  endpoint: "document-text" | "knowledge-text" = "document-text",
-): Promise<string> {
-  if (file.size > 4 * 1024 * 1024) throw Error("文件不能超过 4 MB");
-  const ext = encodeURIComponent(file.name.split(".").pop() || "");
-  const res = await fetch("/v1/" + root + "/" + endpoint + "?ext=" + ext, {
-    method: "POST",
-    headers: headers(),
-    body: file,
-    signal,
-  });
-  const data = await res.json();
-  if (!res.ok) throw Error(data.detail || "文件解析失败");
-  return data.text;
-}
-
 export function Sources({
   p,
   change,
@@ -280,7 +263,7 @@ export function Knowledge({
     lock(true);
     fail("");
     try {
-      const body = await fileText(f, undefined, "knowledge-text");
+      const { text: body } = await readFile(f, "knowledge");
       set({
         ...draft,
         title: draft?.title || f.name.replace(/\.[^.]+$/, ""),

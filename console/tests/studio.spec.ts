@@ -61,7 +61,9 @@ test("control the expense inputs and review the HR example on mobile", async ({
   await page.getByPlaceholder("搜索名称、职责或能力").fill("简历");
   await page.getByRole("button", { name: "试运行" }).click();
   await expect(page.getByRole("status")).toContainText("使用 Redis");
-  await page.getByLabel("简历摘要").fill("使用 Python, SQL 和 Redis");
+  await page
+    .getByRole("textbox", { name: "简历摘要", exact: true })
+    .fill("使用 Python, SQL 和 Redis");
   await page.getByText("运行样例").click();
   await expect(page.getByRole("status")).toContainText("Python、SQL、Redis");
   expect(
@@ -276,6 +278,20 @@ test("one finance employee selects tasks and references the shared handbook", as
   await expect(
     page.getByText(/OKF · 本次检索到 1 个片段，正文共 558 个字符/),
   ).toBeVisible();
+  await page.getByLabel("上传发票 · 申报金额").setInputFiles(
+    ["0.10", "0.20"].map((amount) => ({
+      name: amount + ".txt",
+      mimeType: "text/plain",
+      buffer: Buffer.from("价税合计：" + amount),
+    })),
+  );
+  await expect(page.getByLabel("申报金额", { exact: true })).toHaveValue(
+    "600.00",
+  );
+  await page.getByText("填入合计").click();
+  await expect(page.getByLabel("申报金额", { exact: true })).toHaveValue(
+    "0.30",
+  );
   await page.getByRole("button", { name: "工资核算", exact: true }).click();
   await expect(page.getByLabel("基本工资", { exact: true })).toHaveValue(
     "12000",
@@ -449,4 +465,105 @@ test("OKF handbook aliases, export and routing by edition", async ({
   await expect(page.getByRole("button", { name: "导出 OKF" })).toBeVisible();
   await page.getByLabel("搜索文档").fill("先提交申请");
   await expect(page.locator(".kb-index button")).toHaveCount(1);
+});
+
+test("review invoice totals before submitting, then import a resume into the rules template", async ({
+  page,
+}) => {
+  await page.goto("/#people/expense-review/trial");
+  await expect(page.getByRole("status")).toContainText("高出 100.00 元");
+  const file = (name: string, text: string) => ({
+    name,
+    mimeType: "text/plain",
+    buffer: Buffer.from(text),
+  });
+  const upload = page.getByLabel("上传发票 · 发票金额明细");
+  const details = page.getByLabel("发票金额明细", { exact: true });
+  await upload.setInputFiles([
+    file(
+      "电子发票.txt",
+      "金额：1000.00 税额：130.00 价税合计（小写）￥1,130.00",
+    ),
+    file("凭证.txt", "税额：10.00"),
+  ]);
+  await expect(page.getByLabel("含税金额 · 电子发票.txt")).toHaveValue(
+    "1130.00",
+  );
+  await expect(page.getByText("运行样例")).toBeDisabled();
+  await expect(page.getByText("填入明细")).toBeDisabled();
+  await page.getByLabel("含税金额 · 凭证.txt").fill("130");
+  await expect(page.getByText("合计 1260.00 元")).toBeVisible();
+  await page.getByText("填入明细").click();
+  await expect(details).toHaveValue("1130.00, 130");
+  await page.getByText("运行样例").click();
+  await expect(page.getByRole("status")).toContainText("与报销金额一致");
+  await upload.setInputFiles([
+    file("a.txt", "价税合计 1.01"),
+    file("bad.pdf", "bad"),
+  ]);
+  await expect(page.getByRole("alert")).toContainText("bad.pdf");
+  await expect(details).toHaveValue("1130.00, 130");
+  await page.goto("/#people/resume-review/trial");
+  await page
+    .getByLabel("上传文件 · 简历摘要")
+    .setInputFiles(file("简历.txt", "有 Redis 开发经验"));
+  await expect(
+    page.getByRole("textbox", { name: "简历摘要", exact: true }),
+  ).toHaveValue("有 Redis 开发经验");
+  await page.getByText("运行样例").click();
+  await expect(page.getByRole("status")).toContainText("Redis");
+});
+
+test("test a release with business data and files in one request", async ({
+  page,
+  context,
+}) => {
+  const posts: string[] = [];
+  page.on("request", (req) => {
+    if (req.method() === "POST") posts.push(new URL(req.url()).pathname);
+  });
+  await page.goto("/#connections/expense-review");
+  const body = page.getByLabel("请求正文");
+  const run = page.getByRole("button", { name: "测试调用", exact: true });
+  const invoice = (name: string, amount: string) => ({
+    name,
+    mimeType: "text/plain",
+    buffer: Buffer.from("价税合计（小写）￥" + amount),
+  });
+  await page
+    .getByLabel("上传发票", { exact: true })
+    .setInputFiles([invoice("一.txt", "800.00"), invoice("二.txt", "360.00")]);
+  await expect(body).not.toHaveValue(/发票金额明细/);
+  expect(JSON.parse(await body.inputValue()).报销金额).toBe("1260");
+  await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+  await page.getByRole("button", { name: "复制 cURL" }).click();
+  await expect(page.getByText("已复制", { exact: true })).toBeVisible();
+  const curl = await page.evaluate(() => navigator.clipboard.readText());
+  expect(curl).toContain("--form-string 'input=");
+  expect(curl).toContain('files=@"./二.txt"');
+  expect(curl).toContain("/invoke");
+  expect(posts).toEqual([]);
+  await run.click();
+  await expect(page.locator("pre")).toContainText("发票合计 1160.00 元");
+  await expect(page.locator("pre")).toContainText("高出 100.00 元");
+  expect(posts).toEqual(["/v1/digital-employees/expense-review/test"]);
+  await page.getByLabel("移除 一.txt").click();
+  await expect(page.locator("pre")).toHaveCount(0);
+  await page.getByText("重置样例").click();
+  await expect(body).toHaveValue(/发票金额明细/);
+  await expect(page.getByText("二.txt", { exact: true })).toHaveCount(0);
+
+  await page.goto("/#connections/resume-review");
+  await page.getByLabel("上传文件 · 简历摘要").setInputFiles({
+    name: "resume.txt",
+    mimeType: "text/plain",
+    buffer: Buffer.from("Python、SQL 和 Redis"),
+  });
+  await expect(body).not.toHaveValue(/简历摘要/);
+  await run.click();
+  await expect(page.locator("pre")).toContainText("Python、SQL、Redis");
+  expect(posts).toEqual([
+    "/v1/digital-employees/expense-review/test",
+    "/v1/digital-employees/resume-review/test",
+  ]);
 });

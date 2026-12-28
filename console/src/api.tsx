@@ -119,6 +119,7 @@ export async function response(
   signal?: AbortSignal,
   requestKey?: string,
 ) {
+  const multipart = body instanceof FormData;
   const r = await fetch("/v1/" + path, {
     method,
     signal,
@@ -127,9 +128,11 @@ export async function response(
     headers: {
       ...headers(),
       ...(requestKey ? { "Idempotency-Key": requestKey } : {}),
-      ...(body === undefined ? {} : { "Content-Type": "application/json" }),
+      ...(multipart || body === undefined
+        ? {}
+        : { "Content-Type": "application/json" }),
     },
-    body: body === undefined ? undefined : JSON.stringify(body),
+    body: multipart ? body : JSON.stringify(body),
   });
   if (!r.ok) {
     const msg = (await r.json().catch(() => ({}))).detail;

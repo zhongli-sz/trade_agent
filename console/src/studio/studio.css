@@ -1113,3 +1113,36 @@
     grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr);
   }
 }
+
+.s-invoice {
+  display: grid;
+  gap: 10px;
+  padding: 14px;
+  background: var(--tint);
+  border-radius: 10px;
+  min-width: 0;
+}
+.s-invoice details {
+  margin-top: 5px;
+  font-size: 13px;
+  color: var(--sub);
+}
+.s-invoice summary {
+  cursor: pointer;
+  color: var(--blue);
+}
+.s-invoice details p {
+  white-space: pre-wrap;
+  max-height: 180px;
+  overflow: auto;
+}
+.s-call-files {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+}
+.s-call-files .s-between {
+  font-size: 13px;
+  border-bottom: 1px solid var(--line);
+  padding-block: 4px;
+}

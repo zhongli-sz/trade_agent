@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import * as Menu from "@radix-ui/react-dropdown-menu";
+import { CallFiles, callCurl, fileParts, type Selection } from "./CallFiles";
 import { Popup } from "./Popup";
 import { Library, CapabilityPicker, capabilityNames } from "./Library";
 import {
@@ -1216,6 +1217,8 @@ function FieldEditor({
               <option value="text">短文本</option>
               <option value="multiline">长文本</option>
               <option value="document">文件或正文</option>
+              <option value="invoice">发票明细</option>
+              <option value="invoice_total">发票合计</option>
               <option value="id">编号</option>
             </select>
           )}
@@ -1269,6 +1272,7 @@ function TestPanel({
   const choices = topics(p);
   const active = choices[selected];
   function resetTopic(index: number) {
+    setPending(false);
     pick(index);
     set(choices[index].inputs);
     reload((n) => n + 1);
@@ -1278,6 +1282,7 @@ function TestPanel({
   }
   const scorecard = selected === 0 && p.kind === "scorecard";
   const [reset, reload] = useState(0);
+  const [pending, setPending] = useState(false);
   const [busy, lock] = useState(false);
   const [answer, show] = useState<Delivery | null>(null);
   const [error, fail] = useState("");
@@ -1372,6 +1377,7 @@ function TestPanel({
         <PromptInputs
           key={reset}
           fields={rows}
+          setPending={setPending}
           set={set}
           busy={busy}
           clear={() => {
@@ -1383,7 +1389,7 @@ function TestPanel({
       </div>
       <button
         className="s-btn blue"
-        disabled={busy || rows.some((r) => !r.value.trim())}
+        disabled={busy || pending || rows.some((r) => !r.value.trim())}
         onClick={execute}
       >
         <Play />
@@ -1500,7 +1506,7 @@ function Connections({
             </a>
           ))}
         </div>
-        <Integration key={e.id} e={e} save={save} />
+        <Integration key={e.id + ":" + e.release!.version} e={e} save={save} />
       </div>
       <Calls id={e.id} />
     </>
@@ -1514,19 +1520,23 @@ function Integration({ e, save }: { e: Employee; save: Save }) {
   const sample = json(
     payload(choices[selected].name, choices[selected].inputs),
   );
+  const targets = e.release!.attachment_fields?.[choices[selected].name] ?? {};
+  const [files, setFiles] = useState<Selection>({});
+  const parts = fileParts(targets, files);
   const [source, select] = useState(systems[0] ?? "");
   const [system, set] = useState("");
   const [body, edit] = useState(sample);
-  const [response, respond] = useState("");
+  const previous = useRef(new Map<string, string>());
+  const [response, respond] = useState<Delivery | null>(null);
   useEffect(() => {
     if (response)
       document
-        .querySelector(".s-split pre")
+        .querySelector(".s-split [role=status]")
         ?.scrollIntoView({ block: "nearest" });
   }, [response]);
   const [error, fail] = useState("");
   function clear() {
-    respond("");
+    respond(null);
     fail("");
   }
   const [grant, issue] = useState<{ system: string; token: string } | null>(
@@ -1564,17 +1574,60 @@ function Integration({ e, save }: { e: Employee; save: Save }) {
       lock(false);
     }
   }
+  function chooseFiles(field: string, items: File[]) {
+    clear();
+    const next = { ...files, [field]: items };
+    if (
+      fileParts(targets, next).length > 10 ||
+      items.some((f) => f.size > 4 * 1024 * 1024)
+    ) {
+      fail("最多上传 10 份附件，每份不能超过 4 MB。");
+      return;
+    }
+    const claim =
+      targets[field] !== "document" && ["申报金额", "报销金额"].includes(field);
+    if (!claim) {
+      try {
+        const data = JSON.parse(body);
+        if (!data || Array.isArray(data) || typeof data !== "object")
+          throw Error();
+        if (items.length) {
+          if (Object.hasOwn(data, field))
+            previous.current.set(field, data[field]);
+          delete data[field];
+        } else {
+          if (!Object.hasOwn(data, field) && previous.current.has(field))
+            data[field] = previous.current.get(field);
+          previous.current.delete(field);
+        }
+        edit(json(data));
+      } catch {
+        fail("请先检查请求正文的 JSON 格式。");
+        return;
+      }
+    }
+    setFiles(next);
+  }
   async function call() {
     clear();
     lock(true);
     try {
       const input = JSON.parse(body);
-      const result = await api<Delivery>(path + "/test", "POST", {
-        system: source,
-        version,
-        input,
-      });
-      respond(json(result));
+      let request:
+        FormData | { system: string; version: number; input: unknown };
+      if (parts.length) {
+        if (p.topic && (input?.事项 ?? p.topic) !== choices[selected].name)
+          throw Error("附件与请求事项不一致，请从「办理事项」选择。");
+        request = new FormData();
+        request.append("system", source);
+        request.append("version", String(version));
+        request.append("input", body);
+        for (const { key, file } of parts) request.append(key, file);
+      } else {
+        request = { system: source, version, input };
+      }
+      const result = await api<Delivery>(path + "/test", "POST", request);
+      respond(result);
     } catch (err) {
       fail(
         err instanceof SyntaxError
@@ -1679,10 +1732,13 @@ function Integration({ e, save }: { e: Employee; save: Save }) {
         <label>
           办理事项
           <select
+            disabled={busy}
             value={selected}
             onChange={(e) => {
               const i = Number(e.target.value);
               pick(i);
+              previous.current.clear();
+              setFiles({});
               edit(json(payload(choices[i].name, choices[i].inputs)));
               clear();
             }}
@@ -1733,7 +1789,10 @@ function Integration({ e, save }: { e: Employee; save: Save }) {
         <b>请求正文</b>
         <button
           className="s-accent"
+          disabled={busy}
           onClick={() => {
+            previous.current.clear();
+            setFiles({});
             edit(sample);
             clear();
           }}
@@ -1754,19 +1813,20 @@ function Integration({ e, save }: { e: Employee; save: Save }) {
           clear();
         }}
       />
+      <CallFiles
+        targets={targets}
+        files={files}
+        busy={busy}
+        change={chooseFiles}
+      />
+      {parts.length > 0 && (
+        <small>
+          将以 multipart/form-data 一次提交正文和 {parts.length} 份附件。复制的
+          cURL 从当前目录读取同名文件。
+        </small>
+      )}
       <div className="s-end">
-        <CopyButton
-          value={
-            "curl -X POST '" +
-            location.origin +
-            "/v1/digital-employees/" +
-            e.id +
-            "/invoke' -H 'Content-Type: application/json' -H \"Authorization: Bearer $EMPLOYEE_TOKEN\" --data-binary '" +
-            body.replaceAll("'", "'\\''") +
-            "'"
-          }
-          title="复制 cURL"
-        />
+        <CopyButton value={callCurl(path, body, parts)} title="复制 cURL" />
         <button
           className="s-btn blue"
           disabled={busy || !systems.includes(source)}
@@ -1785,9 +1845,18 @@ function Integration({ e, save }: { e: Employee; save: Save }) {
         <div role="status" className="s-stack">
           <div className="s-between">
             <b>调用结果</b>
-            <CopyButton value={response} />
+            <CopyButton value={json(response)} />
           </div>
-          <pre>{response}</pre>
+          {response.facts?.发票核对 && (
+            <div className="s-hint">
+              <b>{response.facts.发票核对}</b>
+              <div>
+                申报 {response.facts.申报金额} 元 · {response.facts.发票张数}{" "}
+                张发票合计 {response.facts.发票合计} 元
+              </div>
+            </div>
+          )}
+          <pre>{json(response)}</pre>
         </div>
       )}
     </div>

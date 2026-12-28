@@ -19,6 +19,7 @@
         },
         {
           "name": "发票金额明细",
+          "widget": "invoice",
           "value": "680, 480"
         },
         {
@@ -72,6 +73,7 @@
         },
         {
           "name": "简历摘要",
+          "widget": "document",
           "value": "使用 Python 和 SQL 开发数据服务，维护 PostgreSQL 集群。"
         }
       ],

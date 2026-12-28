@@ -12,7 +12,7 @@
     {"name": "岗位技能", "value": "Python、SQL、Redis"},
     {"name": "最低年限", "value": "3"},
     {"name": "相关经验年数", "value": "4"},
-    {"name": "简历摘要", "value": "使用 Python 开发交易服务，负责 SQL 性能优化和 Redis 缓存方案。"}
+    {"name": "简历摘要", "widget": "document", "value": "使用 Python 开发交易服务，负责 SQL 性能优化和 Redis 缓存方案。"}
   ],
   "outputs": [
     {"name": "reference", "value": "{{投递编号}}"},
